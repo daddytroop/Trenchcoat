@@ -45,6 +45,12 @@ if [ ! -x "$PROOT" ] || [ ! -x "$LOADER" ]; then
   bash "$(dirname "${BASH_SOURCE[0]}")/build_proot_host.sh" || exit 1
 fi
 
+# --------------------------------------------------- the app's helper scripts
+# The rootfs is built with a few of them; the app installs the rest from the
+# APK before it starts the desktop.
+echo "=== installing the app's helper scripts ==="
+bash "$(dirname "${BASH_SOURCE[0]}")/install_guest_scripts.sh" "$ROOT" || exit 1
+
 export PROOT_LOADER="$LOADER"
 export PROOT_LOADER_32="$LOADER"
 export PROOT_NO_SECCOMP=1
@@ -138,21 +144,31 @@ PY
 done
 if [ "$rfb_ok" = "1" ]; then pass "the X server exports a framebuffer over RFB"; else fail "the X display did not come up"; fi
 
-# The display-start script also starts the desktop. Give the window manager,
-# panel and wallpaper a moment to come up before checking.
-sleep 12
+# The display-start script also starts the desktop, which takes longer on a
+# busy machine: each check below waits for what it looks for.
 
 # A window manager has to be running: without one the X server does not map
 # the windows of the applications, so the display stays black.
-out=$(guest 'DISPLAY=:98 xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null')
+for _ in $(seq 1 30); do
+  out=$(guest 'DISPLAY=:98 xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null')
+  echo "$out" | grep -q 'window id' && break
+  sleep 2
+done
 if echo "$out" | grep -q 'window id'; then
   pass "a window manager has taken over the display"
 else
   fail "no window manager took over the display: $out"
 fi
 
-out=$(guest 'ps aux | grep -E "openbox|xfce4-panel|feh" | grep -v grep | wc -l')
-if [ "$out" -ge 3 ]; then pass "the desktop components are running"; else fail "the desktop did not start (found $out components)"; fi
+# XFCE's own programs: the window manager, the panel, the desktop with its
+# icons, and the daemon that hands out the theme and the scale. (Openbox is
+# only the fallback, so its presence would be a failure of xfwm4.)
+for _ in $(seq 1 15); do
+  out=$(guest 'for c in xfwm4 xfce4-panel xfdesktop xfsettingsd; do pgrep -x $c >/dev/null || echo -n "$c "; done')
+  [ -z "$out" ] && break
+  sleep 2
+done
+if [ -z "$out" ]; then pass "the desktop components are running"; else fail "the desktop did not start (missing: $out)"; fi
 
 # The RFB handshake proves very little on its own: the server answers with a
 # black framebuffer when the desktop is broken. Look at the pixels.
@@ -160,7 +176,11 @@ if [ "$out" -ge 3 ]; then pass "the desktop components are running"; else fail "
 # The colours are bucketed, so a smooth gradient counts as a handful of
 # buckets. A working desktop has the wallpaper gradient plus the panel
 # (which is what a flat black frame is missing).
-if out=$(python3 "$(dirname "${BASH_SOURCE[0]}")/check_desktop.py" 5921 6 2>&1); then
+for _ in $(seq 1 10); do
+  out=$(python3 "$(dirname "${BASH_SOURCE[0]}")/check_desktop.py" 5921 6 2>&1) && drawn=1 && break
+  sleep 2
+done
+if [ "${drawn:-0}" = "1" ]; then
   echo "$out" | sed 's/^/    /'
   pass "the desktop is actually drawn"
 else
@@ -170,9 +190,9 @@ fi
 
 # An application that draws an image into a window must show up. xlogo is
 # a plain X11 program that uploads its image into the X server's shared
-# memory; that is the path every GTK application uses. Its logo is white
-# and the wallpaper gradient never is, so the white pixels prove that the
-# application drew.
+# memory; that is the path every GTK application uses. Its background is
+# white and the desktop has next to none, so a white area of a few percent
+# proves that the application drew.
 #
 # It runs in a container process of its own: proot waits for everything it
 # started, so a background job inside a guest command would keep the call
@@ -181,7 +201,7 @@ fi
   'DISPLAY=:98 xlogo -geometry 200x200+120+120 >/dev/null 2>&1 & sleep 30' \
   </dev/null >/dev/null 2>&1 &
 sleep 6
-if out=$(python3 "$(dirname "${BASH_SOURCE[0]}")/check_desktop.py" 5921 6 255,255,255 2>&1); then
+if out=$(python3 "$(dirname "${BASH_SOURCE[0]}")/check_desktop.py" 5921 6 255,255,255 3 2>&1); then
   echo "$out" | sed 's/^/    /'
   pass "an application can draw into a window"
 else
@@ -202,6 +222,17 @@ if out=$(python3 "$(dirname "${BASH_SOURCE[0]}")/test_gamepad_helper.py" 2>&1); 
 else
   fail "the gamepad helper is broken"
   echo "$out" | sed 's/^/    /'
+fi
+
+# What the desktop had to say, for when it did not come up.
+if [ "$FAILURES" -gt 0 ]; then
+  echo
+  echo "=== the desktop's logs ==="
+  for log in "$ROOT"/tmp/linx-*.log; do
+    [ -s "$log" ] || continue
+    echo "--- $(basename "$log")"
+    tail -n 15 "$log" | sed 's/^/    /'
+  done
 fi
 
 echo

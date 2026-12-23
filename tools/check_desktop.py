@@ -5,7 +5,7 @@ The RFB handshake alone proves very little: the server will happily answer
 with a black framebuffer while the desktop is broken. This script connects
 to the RFB port, asks for one frame and reports what is on it.
 
-    check_desktop.py <port> [expected-colours]
+    check_desktop.py <port> [expected-colours] [r,g,b [percent]]
 
 It exits non-zero when the frame is a single flat colour, which is what a
 desktop that never drew anything looks like.
@@ -108,16 +108,20 @@ def main():
               "the desktop is not drawn" % minimum)
         return 1
 
-    # An optional colour that has to be on the screen. It is how the test
-    # checks that an application really drew something: xlogo paints a
-    # white box, and the wallpaper gradient never has pure white in it.
+    # An optional colour that has to be on the screen, and how much of the
+    # screen it has to cover. It is how the test checks that an application
+    # really drew something: xlogo paints a white box, while the desktop
+    # itself only has specks of white (the clock, the icons).
     if len(sys.argv) > 3:
         want = tuple(int(part) for part in sys.argv[3].split(","))
         key = (want[0] // 32, want[1] // 32, want[2] // 32)
-        if key not in buckets:
-            print("FAIL: the colour rgb%s is not on the screen" % (want,))
+        least = float(sys.argv[4]) if len(sys.argv) > 4 else 0.0
+        share = 100.0 * buckets.get(key, 0) / total
+        if key not in buckets or share < least:
+            print("FAIL: the colour rgb%s covers %.2f%% of the screen, not %.2f%%"
+                  % (want, share, least))
             return 1
-        print("the colour rgb%s is on the screen" % (want,))
+        print("the colour rgb%s covers %.2f%% of the screen" % (want, share))
 
     print("OK: the desktop is drawn")
     return 0

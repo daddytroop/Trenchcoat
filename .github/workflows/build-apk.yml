@@ -5,7 +5,9 @@ name: Build APK
 #
 # The Ubuntu 26.04 rootfs is rebuilt here as well - it is not committed
 # because it is ~330 MB per architecture and is produced by the tooling in
-# tools/. See the README for the local workflow.
+# tools/. See the README for the local workflow. The proot runtime is
+# committed, so this builds with the very files the releases ship;
+# tools/fetch_proot.sh is for updating them.
 
 on:
   push:
@@ -80,11 +82,6 @@ jobs:
           # The cache and the app's assets must be readable by the runner.
           sudo chown -R "$(id -u):$(id -g)" /opt/ubuntubuild app/src
 
-      - name: Fetch the proot runtime
-        run: |
-          sudo bash tools/fetch_proot.sh
-          sudo chown -R "$(id -u):$(id -g)" app/src/main/assets/proot
-
       - name: Run the unit tests
         run: ./gradlew -Ptrenchcoat.buildDir=app/build :app:testArm64DebugUnitTest --rerun-tasks
 
@@ -95,7 +92,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: trenchcoat-apk
-          path: app/build/outputs/apk/debug/*.apk
+          # Only this architecture's: the others are built without a rootfs.
+          path: app/build/app/outputs/apk/${{ inputs.abi || 'arm64' }}/debug/*.apk
+          if-no-files-found: error
           retention-days: 14
 
   # ---------------------------------------------------------------------------

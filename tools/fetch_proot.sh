@@ -19,7 +19,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 PROJECT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WORK="${LINX_WORK:-/opt/prootbuild}"
 BASE="https://packages.termux.dev/apt/termux-main"
-PROOT_VERSION="5.1.107.101"
 
 command -v patchelf >/dev/null 2>&1 || {
   echo "patchelf is required (apt-get install patchelf)" >&2
@@ -74,7 +73,13 @@ for arch in aarch64 arm x86_64; do
   rm -rf "$dest"; mkdir -p "$dest"
 
   d="$WORK/x_$arch"; rm -rf "$d"; mkdir -p "$d"
-  dpkg-deb -x "$WORK/debs/proot_${PROOT_VERSION}_${arch}.deb" "$d"
+  # Whichever version the index named: Termux only keeps the newest one.
+  proot_deb=""
+  for f in ${DEB[$arch]}; do
+    case "$(basename "$f")" in proot_*) proot_deb="$(basename "$f")" ;; esac
+  done
+  [ -n "$proot_deb" ] || { echo "  ERROR: no proot package for $arch" >&2; exit 1; }
+  dpkg-deb -x "$WORK/debs/$proot_deb" "$d"
   base="$d/data/data/com.termux/files/usr"
   cp "$base/bin/proot" "$dest/proot"
   cp "$base/libexec/proot/loader" "$dest/loader"
