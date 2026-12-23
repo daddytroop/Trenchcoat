@@ -83,17 +83,17 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" /opt/ubuntubuild app/src
 
       - name: Run the unit tests
-        run: ./gradlew -Ptrenchcoat.buildDir=app/build :app:testArm64DebugUnitTest --rerun-tasks
+        run: ./gradlew -Ptrenchcoat.buildDir="$GITHUB_WORKSPACE/build" :app:testArm64DebugUnitTest --rerun-tasks
 
       - name: Build the APK
-        run: ./gradlew -Ptrenchcoat.buildDir=app/build :app:assembleDebug
+        run: ./gradlew -Ptrenchcoat.buildDir="$GITHUB_WORKSPACE/build" :app:assembleDebug
 
       - name: Upload the APK
         uses: actions/upload-artifact@v4
         with:
           name: trenchcoat-apk
           # Only this architecture's: the others are built without a rootfs.
-          path: app/build/app/outputs/apk/${{ inputs.abi || 'arm64' }}/debug/*.apk
+          path: build/app/outputs/apk/${{ inputs.abi || 'arm64' }}/debug/*.apk
           if-no-files-found: error
           retention-days: 14
 

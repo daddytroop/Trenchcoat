@@ -304,6 +304,10 @@ class FakeVncServer(
             out.flush()
             return
         }
+        // Nothing changes after the copy, and a server says nothing then.
+        // Another full frame would paint over the copy, sometimes before
+        // the test has looked at it.
+        if (copyRectAfterFirstFrame && framesSent > 2) return
         if (extendedClipboard && clientCaps && framesSent++ == 0) {
             sendExtended(out, VncClient.CLIP_NOTIFY or VncClient.CLIP_TEXT, ByteArray(0))
         }
