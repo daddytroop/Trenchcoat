@@ -264,7 +264,7 @@ def write_json(fds, obj):
 # runs the program in the app's own sandbox instead, as glycin does outside
 # Flatpak here (see nosandbox-bwrap). --host still goes to the real one.
 SPAWN = r"""#!/bin/sh
-# Mobuntu's flatpak-spawn (linx-bwrap says why).
+# Trenchcoat's flatpak-spawn (linx-bwrap says why).
 for a in "$@"; do
   case "$a" in
     --host) exec /run/linx-spawn/flatpak-spawn "$@" ;;
@@ -295,7 +295,7 @@ exec "$@"
 
 
 def stand_in_spawn(box):
-    """In an app's sandbox, Mobuntu's flatpak-spawn over the runtime's."""
+    """In an app's sandbox, Trenchcoat's flatpak-spawn over the runtime's."""
     if not any(dest == "/.flatpak-info" for _, dest in box.binds):
         return
     real = box.host_path("/usr/bin/flatpak-spawn")

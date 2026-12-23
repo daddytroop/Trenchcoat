@@ -6,11 +6,11 @@ plugins {
 }
 
 android {
-    namespace = "com.ubuntumobile"
+    namespace = "com.trooplabs.trenchcoat"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.ubuntumobile"
+        applicationId = "app.trooplabs.trenchcoat"
         minSdk = 26
         // Target API 28 on purpose.
         //
@@ -115,6 +115,9 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            // Logging and bitmaps do nothing in a unit test instead of
+            // failing it (DisplaySessionTest).
+            isReturnDefaultValues = true
             all {
                 it.testLogging {
                     showStandardStreams = true

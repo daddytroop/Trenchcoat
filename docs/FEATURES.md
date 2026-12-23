@@ -1,6 +1,6 @@
-# Mobuntu feature guide
+# Trenchcoat feature guide
 
-Everything Mobuntu does, in more detail than the [README](../README.md).
+Everything Trenchcoat does, in more detail than the [README](../README.md).
 
 ## Ubuntu 26.04 desktop shell
 Native Compose implementation of the GNOME 50 / Yaru look: top bar with
@@ -43,11 +43,11 @@ A native store with two sources, switched at the top:
 Installed apps from either appear in the desktop's Applications menu.
 
 ## Steam goes to DroidDeck
-Steam on an ARM phone needs three things Mobuntu does not have: Valve's
+Steam on an ARM phone needs three things Trenchcoat does not have: Valve's
 ARM build of Steam and Proton, FEX to run PC code, and games drawn on the
-phone's GPU (Mobuntu draws its desktop without the GPU, like a remote
+phone's GPU (Trenchcoat draws its desktop without the GPU, like a remote
 desktop). [DroidDeck](https://github.com/Droid-Deck/DroidDeck) is a separate
-open-source app that has all three, so Mobuntu hands Steam to it
+open-source app that has all three, so Trenchcoat hands Steam to it
 (`DroidDeck.kt`). On ARM phones, All apps has a **Steam** entry, and
 Flathub's Steam and Steam Link say **Play** or **Get DroidDeck** instead of
 **PC only**. Play opens DroidDeck (`com.droiddeck.launcher`); Get DroidDeck
@@ -152,7 +152,7 @@ are the phone's own (`linx-folders.sh`), so a file saved in Firefox shows
 up in the phone's Downloads, and a photo is one click away in GIMP.
 
 ## Sharing between the phone and Linux
-- **Open in Mobuntu.** It is in Android's share menu and Open with list
+- **Open in Trenchcoat.** It is in Android's share menu and Open with list
   (`SharedIn.kt`). Shared files are copied into `~/From phone`, and the app
   asks which Linux app opens them: `linx-apps.py --handlers` lists the apps
   whose menu entries take that MIME type, the default first. Shared text
@@ -359,6 +359,25 @@ files the snapshot has and keeps files you added since.
 persistable permission. It runs a minute after the desktop is up, at the
 lowest priority (`nice -n 19`), and keeps the newest two.
 
+### Moving from Mobuntu
+
+Trenchcoat was called Mobuntu up to version 0.20.0. Android sees the two as
+different apps, so Trenchcoat installs next to Mobuntu instead of over it.
+To bring your Linux along:
+
+1. In Mobuntu's terminal, run this line once. Without it, Mobuntu 0.20.0
+   cannot save a snapshot after a package has been installed:
+
+   ```bash
+   sed -i 's|--exclude=./var/tmp|& --exclude=.l2s.*|' /usr/local/lib/linx/linx-snapshot.sh
+   ```
+
+2. Still in Mobuntu, without closing it first: Settings → Snapshots →
+   **Save snapshot**.
+3. In Trenchcoat: Settings → Snapshots → **Restore**, and pick that file.
+   Then restart the app.
+4. Uninstall Mobuntu once everything is there.
+
 ## Keeping Linux running
 Android freezes or kills an app soon after it leaves the screen, and Linux
 with it. While the desktop is up, the app runs a foreground service
@@ -382,7 +401,7 @@ the first time the desktop is up:
 
 ## Home screen
 For people whose phone is their only computer, **Settings → Home screen** (and
-the last step of setup) makes Mobuntu the phone's home app. Home then opens
+the last step of setup) makes Trenchcoat the phone's home app. Home then opens
 the app grid: every phone app first (long-press for the app's Android page,
 to uninstall it), then the Linux apps, with the Linux desktop behind the
 button in the corner. Back stays on the grid.
@@ -432,12 +451,18 @@ process restrictions** (Android 14 and newer), which Settings' "Keep Linux
 running" has always pointed to. Now tapping a Flathub app while the limit
 is on says so first, with a button to Developer options and "Open anyway".
 
+When Android has closed the desktop itself, the screen says "The desktop
+stopped" within ten seconds, names the limit if it is on (with a button to
+Developer options), and **Try again** starts it again: `GuestProcesses`
+clears away what is left of the old one first, because an X server that
+survived would keep the port. The console and the sound keep running.
+
 ## One look for the whole app
 Apps, Software and Settings share setup's look (`Design.kt`): the dark sky
 with the accent glowing through it, edge to edge under transparent system
 bars, and on it translucent cards, rows that lead with an icon on a tinted
 tile, segmented choices, chips, one search field and one kind of button.
-`MobuntuScreen` is the frame every screen uses: the backdrop, a round back
+`TrenchcoatScreen` is the frame every screen uses: the backdrop, a round back
 button, a large title, and the page fading in.
 
 - The backdrop is `AuroraBackground(animated = false)`: one still frame,
@@ -532,7 +557,7 @@ Two properties make this work without any extra APK:
 
 - **proot shares the host network namespace**, so the container's
   `127.0.0.1` *is* the phone's loopback. The app connects straight to
-  `127.0.0.1:5901` — no port forwarding, no WebSocket proxy.
+  `127.0.0.1:5921` — no port forwarding, no WebSocket proxy.
 - The RFB server binds to the loopback interface only, and the app speaks
   the protocol directly rather than going through a browser, so there is no
   JavaScript or noVNC payload in the APK.
@@ -617,7 +642,7 @@ USB-C) cannot be docked this way. On a tablet, or in a large window
 ## Desktop layout
 
 Settings → Appearance → **Layout** picks how the desktop's bars look:
-**Mobuntu** (one bar at the bottom with the app grid, your apps and the
+**Trenchcoat** (one bar at the bottom with the app grid, your apps and the
 clock), **Windows** (a taskbar with a Start button, open windows with their
 names and the clock on the right) or **Ubuntu** (a top bar with the clock in
 the middle and a dock at the bottom). The change applies at once.
@@ -638,7 +663,7 @@ one from the phone's memory. Basic leaves out the desktop icons, the file
 manager's background service and printing to save memory; Fast turns
 animations on.
 
-## Updating Mobuntu
+## Updating Trenchcoat
 
 The app checks GitHub for a new release and shows a notification when one is
 out. Settings → About → **Check** looks straight away, and **Update**

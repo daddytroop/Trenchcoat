@@ -45,7 +45,7 @@ static int pty_slave_name(int master, char *buf, size_t len) {
  * or -1 on failure. The child's pid is written into pidOut[0].
  */
 extern "C" JNIEXPORT jint JNICALL
-Java_com_ubuntumobile_linux_Pty_nativeSpawn(JNIEnv *env, jobject thiz,
+Java_com_trooplabs_trenchcoat_linux_Pty_nativeSpawn(JNIEnv *env, jobject thiz,
                                              jobjectArray argv,
                                              jobjectArray envp,
                                              jstring workdir,
@@ -183,7 +183,7 @@ Java_com_ubuntumobile_linux_Pty_nativeSpawn(JNIEnv *env, jobject thiz,
 
 /* Wait for the child and return its exit status. */
 extern "C" JNIEXPORT jint JNICALL
-Java_com_ubuntumobile_linux_Pty_nativeWaitPid(JNIEnv *env, jobject thiz, jint pid) {
+Java_com_trooplabs_trenchcoat_linux_Pty_nativeWaitPid(JNIEnv *env, jobject thiz, jint pid) {
     (void) env; (void) thiz;
     int status = 0;
     if (waitpid((pid_t) pid, &status, 0) < 0) return -1;
@@ -194,7 +194,7 @@ Java_com_ubuntumobile_linux_Pty_nativeWaitPid(JNIEnv *env, jobject thiz, jint pi
 
 /* Non-blocking check: 0 = still running, >0 = exit status, -1 = error. */
 extern "C" JNIEXPORT jint JNICALL
-Java_com_ubuntumobile_linux_Pty_nativeTryWait(JNIEnv *env, jobject thiz, jint pid) {
+Java_com_trooplabs_trenchcoat_linux_Pty_nativeTryWait(JNIEnv *env, jobject thiz, jint pid) {
     (void) env; (void) thiz;
     int status = 0;
     pid_t r = waitpid((pid_t) pid, &status, WNOHANG);
@@ -207,7 +207,7 @@ Java_com_ubuntumobile_linux_Pty_nativeTryWait(JNIEnv *env, jobject thiz, jint pi
 
 /* Change the pty window size (rows, cols). */
 extern "C" JNIEXPORT void JNICALL
-Java_com_ubuntumobile_linux_Pty_nativeSetWinsize(JNIEnv *env, jobject thiz,
+Java_com_trooplabs_trenchcoat_linux_Pty_nativeSetWinsize(JNIEnv *env, jobject thiz,
                                                   jint fd, jint rows, jint cols) {
     (void) env; (void) thiz;
     struct winsize ws;
@@ -219,7 +219,7 @@ Java_com_ubuntumobile_linux_Pty_nativeSetWinsize(JNIEnv *env, jobject thiz,
 
 /* Signal the foreground process group of the pty (Ctrl-C, Ctrl-Z, ...). */
 extern "C" JNIEXPORT void JNICALL
-Java_com_ubuntumobile_linux_Pty_nativeSignal(JNIEnv *env, jobject thiz,
+Java_com_trooplabs_trenchcoat_linux_Pty_nativeSignal(JNIEnv *env, jobject thiz,
                                              jint fd, jint sig) {
     (void) env; (void) thiz;
     pid_t pgrp = tcgetpgrp((int) fd);

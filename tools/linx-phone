@@ -12,7 +12,7 @@
     linx-phone print FILE   print a PDF with the phone's printers
     linx-phone steam        open DroidDeck (Steam on ARM phones), or the page
                             to get it from
-    linx-phone mobuntu      open Mobuntu's own settings (screen size, full
+    linx-phone trenchcoat   open Trenchcoat's own settings (screen size, full
                             screen, performance)
     linx-phone settings PAGE
                             open a page of the phone's settings: battery,
@@ -34,13 +34,13 @@ def send(message):
         with open(SOCKET_FILE) as f:
             name = f.read().strip()
     except OSError:
-        sys.exit("the Mobuntu app is not running")
+        sys.exit("the Trenchcoat app is not running")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         s.connect("\0" + name)
         s.sendall((json.dumps(message) + "\n").encode())
     except OSError as e:
-        sys.exit("cannot reach the Mobuntu app: %s" % e)
+        sys.exit("cannot reach the Trenchcoat app: %s" % e)
     finally:
         s.close()
 
@@ -50,7 +50,9 @@ if __name__ == "__main__":
         send({"open": sys.argv[2]})
     elif len(sys.argv) == 3 and sys.argv[1] == "app":
         send({"app": sys.argv[2]})
-    elif len(sys.argv) == 2 and sys.argv[1] in ("quick", "screenshot", "lock", "steam", "mobuntu"):
+    elif sys.argv[1:] == ["mobuntu"]:  # the app's old name
+        send({"trenchcoat": True})
+    elif len(sys.argv) == 2 and sys.argv[1] in ("quick", "screenshot", "lock", "steam", "trenchcoat"):
         send({sys.argv[1]: True})
     elif len(sys.argv) == 3 and sys.argv[1] == "print":
         send({"print": sys.argv[2]})

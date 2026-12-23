@@ -103,7 +103,7 @@ def main():
         check(len(payload) == 80 + 8 + 4 + 64 * 4,
               "the description has the size the kernel expects (%d bytes)" % len(payload))
         check(
-            payload[:80].rstrip(b"\x00") == b"UbuntuMobile Virtual Gamepad",
+            payload[:80].rstrip(b"\x00") == b"Trenchcoat Virtual Gamepad",
             "the device is named",
         )
 

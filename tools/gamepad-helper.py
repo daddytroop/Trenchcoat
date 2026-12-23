@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Virtual gamepad helper for UbuntuMobile.
+Virtual gamepad helper for Trenchcoat.
 
 The Android app renders an on-screen controller and streams its state into
 this process. We translate that stream into Linux input events on a virtual
@@ -84,7 +84,7 @@ class VirtualPad:
         #     __u32 ff_effects_max;
         #     __s32 absmax[ABS_CNT];   /* ABS_CNT is 64 */
         # }
-        name = b"UbuntuMobile Virtual Gamepad\x00"
+        name = b"Trenchcoat Virtual Gamepad\x00"
         absmax = b"".join(struct.pack("i", 0x7FFF) for _ in range(64))
         # The kernel writes the sysfs path back into this buffer, so it has
         # to be mutable - a bytes object is not.

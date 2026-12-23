@@ -1,4 +1,4 @@
-// Mobuntu: after every install, whoever ran it (the store, setup or apt in a
+// Trenchcoat: after every install, whoever ran it (the store, setup or apt in a
 // terminal), new apps' menu entries get the same clean-up as the image's:
 // plain names, Yaru icons, settings dialogs out of the menu (linx-apps.py).
 // Never fails the install.

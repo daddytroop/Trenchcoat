@@ -7,7 +7,7 @@
 # then. The window borders are the app's own theme, drawn by
 # make-xfwm4-theme.py in the Yaru colours, in a 1x and a 2x size.
 set -u
-export DISPLAY="${DISPLAY:-:${LINX_DISPLAY:-99}}"
+export DISPLAY="${DISPLAY:-:${LINX_DISPLAY:-98}}"
 # ("disabled:" is what /etc/profile.d/linx-session.sh sets while there is no desktop.)
 if [ "${DBUS_SESSION_BUS_ADDRESS:-disabled:}" = disabled: ] && [ -s /tmp/linx-session-bus ]; then
   DBUS_SESSION_BUS_ADDRESS="$(cat /tmp/linx-session-bus)"

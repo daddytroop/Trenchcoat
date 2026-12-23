@@ -76,7 +76,7 @@ fi
 
 if ! lpstat -p Phone >/dev/null 2>&1; then
   ppd="$(ls /usr/share/ppd/cups-pdf/*.ppd 2>/dev/null | head -n 1)"
-  lpadmin -p Phone -D "Your phone's printers" -L "Mobuntu" -E -v cups-pdf:/ ${ppd:+-P "$ppd"} &&
+  lpadmin -p Phone -D "Your phone's printers" -L "Trenchcoat" -E -v cups-pdf:/ ${ppd:+-P "$ppd"} &&
     lpadmin -d Phone
 fi
 lpstat -p Phone >/dev/null 2>&1 && echo "PRINT_READY"

@@ -33,7 +33,7 @@ ROOT="$BUILD"
 if [ ! -d "$ROOT" ]; then
   TARBALL="$OUT/ubuntu-26.04-lite-$ARCH.tar.gz"
   [ -f "$TARBALL" ] || { echo "no rootfs: build it with tools/build_rootfs.sh $ARCH lite"; exit 1; }
-  ROOT="${TMPDIR:-/tmp}/ubuntumobile-it-$ARCH"
+  ROOT="${TMPDIR:-/tmp}/trenchcoat-it-$ARCH"
   echo "=== extracting $TARBALL ==="
   rm -rf "$ROOT"; mkdir -p "$ROOT"
   tar -xzf "$TARBALL" -C "$ROOT"
@@ -107,7 +107,7 @@ echo "=== 7. the X display comes up and speaks RFB ==="
 # proot kills every process it started when it exits, so the server has to
 # live in a proot process that stays alive - which is what the app does.
 "$PROOT" "${GUEST_ARGS[@]}" /bin/bash -c \
-  'export LINX_DISPLAY=99 LINX_RFB_PORT=5901 LINX_GEOMETRY=1024x600 LINX_DEPTH=24;
+  'export LINX_DISPLAY=98 LINX_RFB_PORT=5921 LINX_GEOMETRY=1024x600 LINX_DEPTH=24;
    /usr/local/lib/linx/display-start.sh; exec sleep infinity' \
   </dev/null >/dev/null 2>&1 &
 DISPLAY_PID=$!
@@ -115,7 +115,7 @@ rfb_ok=0
 for _ in $(seq 1 25); do
   if python3 - <<'PY' 2>/dev/null
 import socket, struct, sys
-s = socket.create_connection(("127.0.0.1", 5901), timeout=5)
+s = socket.create_connection(("127.0.0.1", 5921), timeout=5)
 greeting = s.recv(12)
 if not greeting.startswith(b"RFB"):
     sys.exit(1)
@@ -144,7 +144,7 @@ sleep 12
 
 # A window manager has to be running: without one the X server does not map
 # the windows of the applications, so the display stays black.
-out=$(guest 'DISPLAY=:99 xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null')
+out=$(guest 'DISPLAY=:98 xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null')
 if echo "$out" | grep -q 'window id'; then
   pass "a window manager has taken over the display"
 else
@@ -160,7 +160,7 @@ if [ "$out" -ge 3 ]; then pass "the desktop components are running"; else fail "
 # The colours are bucketed, so a smooth gradient counts as a handful of
 # buckets. A working desktop has the wallpaper gradient plus the panel
 # (which is what a flat black frame is missing).
-if out=$(python3 "$(dirname "${BASH_SOURCE[0]}")/check_desktop.py" 5901 6 2>&1); then
+if out=$(python3 "$(dirname "${BASH_SOURCE[0]}")/check_desktop.py" 5921 6 2>&1); then
   echo "$out" | sed 's/^/    /'
   pass "the desktop is actually drawn"
 else
@@ -178,10 +178,10 @@ fi
 # started, so a background job inside a guest command would keep the call
 # from ever returning.
 "$PROOT" "${GUEST_ARGS[@]}" /bin/bash -c \
-  'DISPLAY=:99 xlogo -geometry 200x200+120+120 >/dev/null 2>&1 & sleep 30' \
+  'DISPLAY=:98 xlogo -geometry 200x200+120+120 >/dev/null 2>&1 & sleep 30' \
   </dev/null >/dev/null 2>&1 &
 sleep 6
-if out=$(python3 "$(dirname "${BASH_SOURCE[0]}")/check_desktop.py" 5901 6 255,255,255 2>&1); then
+if out=$(python3 "$(dirname "${BASH_SOURCE[0]}")/check_desktop.py" 5921 6 255,255,255 2>&1); then
   echo "$out" | sed 's/^/    /'
   pass "an application can draw into a window"
 else
@@ -191,8 +191,8 @@ fi
 
 kill "$DISPLAY_PID" 2>/dev/null
 sleep 1
-pkill -f 'Xvnc :99' 2>/dev/null
-pkill -f 'Xtigervnc :99' 2>/dev/null
+pkill -f 'Xvnc :98' 2>/dev/null
+pkill -f 'Xtigervnc :98' 2>/dev/null
 
 echo "=== 8. the virtual gamepad helper is correct ==="
 # The helper talks to /dev/uinput, which a build machine does not have, so

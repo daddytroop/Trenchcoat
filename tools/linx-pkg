@@ -5,7 +5,7 @@
 # Instructions for installing a Linux app usually start with "sudo", and
 # are as often written for Arch (pacman, yay), Fedora (dnf) or snap as for
 # Ubuntu; a Flathub line may name an app that Flathub builds only for PCs.
-# Typed into Mobuntu's terminal they ended in "command not found" or
+# Typed into Trenchcoat's terminal they ended in "command not found" or
 # "nothing matches". This is what answers instead:
 #
 #   sudo CMD...            there is no other user: runs CMD (as root)
@@ -103,9 +103,9 @@ special_case() {
   case "${1,,}" in
     steam | steam-installer | steam-launcher | steamcmd | com.valvesoftware.steam | steamlink | steam-link | com.valvesoftware.steamlink)
       [ "$ARM" = 1 ] || return 1
-      warn "Steam cannot run inside Mobuntu on this phone: it needs Valve's ARM build, a translator for PC code and the phone's graphics chip."
+      warn "Steam cannot run inside Trenchcoat on this phone: it needs Valve's ARM build, a translator for PC code and the phone's graphics chip."
       warn "It runs in DroidDeck, a separate free app that has all three. Type:  steam"
-      warn "(opens DroidDeck, or the page to get it from). It is also under All apps in Mobuntu." ;;
+      warn "(opens DroidDeck, or the page to get it from). It is also under All apps in Trenchcoat." ;;
     spotify | spotify-client | spotify-launcher | com.spotify.client)
       [ "$ARM" = 1 ] || return 1
       warn "Spotify makes its Linux app only for PCs. On this phone: open.spotify.com in Firefox, or the phone's own Spotify app." ;;
@@ -193,7 +193,7 @@ suggest() {
   if [ -z "$debs$flats" ]; then
     warn "Nothing with a similar name either. Check the spelling, or search: linx-pkg search WORD"
   else
-    warn "The Software store in Mobuntu searches both."
+    warn "The Software store in Trenchcoat searches both."
   fi
 }
 
@@ -399,11 +399,11 @@ snap_like() {
   for a in "$@"; do case "$a" in -*) ;; *) names+=("$a") ;; esac; done
   case "$verb" in
     install)
-      say "Snaps need a service that cannot run inside Mobuntu. Looking for the same app in Ubuntu's archive and on Flathub."
+      say "Snaps need a service that cannot run inside Trenchcoat. Looking for the same app in Ubuntu's archive and on Flathub."
       install_names "${names[@]}" ;;
     remove) remove_names "${names[@]}" ;;
     find | search) search_names "${names[@]}" ;;
-    *) warn "Snaps cannot run inside Mobuntu. Apps come from Ubuntu's archive (apt) and Flathub (flatpak)."; return 2 ;;
+    *) warn "Snaps cannot run inside Trenchcoat. Apps come from Ubuntu's archive (apt) and Flathub (flatpak)."; return 2 ;;
   esac
 }
 
@@ -468,7 +468,7 @@ missing() {
   case "$c" in
     */*) return ;;
     systemctl | service | journalctl)
-      warn "Mobuntu has no system services (no systemd): programs are started by hand or by the desktop." ;;
+      warn "Trenchcoat has no system services (no systemd): programs are started by hand or by the desktop." ;;
     *)
       if in_ubuntu "$c"; then
         warn "Ubuntu has it: apt install $c"
@@ -518,7 +518,7 @@ case "$ME" in
   --missing) missing "${1:-}" ;;
   *)
     cat >&2 <<'EOF'
-linx-pkg: install lines from the web, made to work in Mobuntu.
+linx-pkg: install lines from the web, made to work in Trenchcoat.
   linx-pkg install NAME...   from Ubuntu's archive, or Flathub if it is not there
   linx-pkg search WORD       in both
 Also answers to: sudo, pacman, yay, paru, dnf, yum, zypper, apk, snap, steam.

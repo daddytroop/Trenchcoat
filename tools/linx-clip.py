@@ -62,7 +62,7 @@ class XEvent(ctypes.Union):
 
 def main():
     text = sys.stdin.buffer.read().decode("utf-8", "replace")
-    dpy = x11.XOpenDisplay(os.environ.get("DISPLAY", ":99").encode())
+    dpy = x11.XOpenDisplay(os.environ.get("DISPLAY", ":98").encode())
     if not dpy:
         sys.exit("cannot open the display")
     atom = lambda name: x11.XInternAtom(dpy, name.encode(), 0)

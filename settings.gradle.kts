@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "UbuntuMobile"
+rootProject.name = "Trenchcoat"
 include(":app")

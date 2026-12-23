@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================================
-# Bootstrap UbuntuMobile: fetch the proot runtime, build the Ubuntu 26.04
+# Bootstrap Trenchcoat: fetch the proot runtime, build the Ubuntu 26.04
 # rootfs, stage it into the app and build the APKs.
 #
 #   tools/bootstrap.sh            # everything
@@ -62,4 +62,4 @@ fi
 
 say "Done"
 echo "APKs:"
-find "$PROJECT" "$HOME/AppData/Local/UbuntuMobile/build" -name "*.apk" 2>/dev/null | head -10 || true
+find "$PROJECT" "$HOME/AppData/Local/Trenchcoat/build" -name "*.apk" 2>/dev/null | head -10 || true

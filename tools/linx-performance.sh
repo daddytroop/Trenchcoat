@@ -13,7 +13,7 @@
 set -u
 LEVEL="$(cat /tmp/linx-performance 2>/dev/null)"
 case "$LEVEL" in basic | balanced | fast) ;; *) LEVEL=balanced ;; esac
-export DISPLAY="${DISPLAY:-:${LINX_DISPLAY:-99}}"
+export DISPLAY="${DISPLAY:-:${LINX_DISPLAY:-98}}"
 if [ "${DBUS_SESSION_BUS_ADDRESS:-disabled:}" = disabled: ] && [ -s /tmp/linx-session-bus ]; then
   DBUS_SESSION_BUS_ADDRESS="$(cat /tmp/linx-session-bus)"
   export DBUS_SESSION_BUS_ADDRESS

@@ -1,4 +1,4 @@
-# Mobuntu
+# Trenchcoat
 
 [![Build APK](https://github.com/daddytroop/UbuntuMobile/actions/workflows/build-apk.yml/badge.svg)](https://github.com/daddytroop/UbuntuMobile/actions/workflows/build-apk.yml)
 [![Latest release](https://img.shields.io/github/v/release/daddytroop/UbuntuMobile)](https://github.com/daddytroop/UbuntuMobile/releases/latest)
@@ -6,7 +6,7 @@
 
 **A full Ubuntu 26.04 desktop in an Android app. No root needed.**
 
-Mobuntu runs a real Ubuntu system on your phone or tablet. You get an XFCE
+Trenchcoat runs a real Ubuntu system on your phone or tablet. You get an XFCE
 desktop with Firefox, a terminal with `apt`, and an app store for Ubuntu and
 Flathub apps. Plug the phone into a monitor and it becomes a desktop computer.
 
@@ -25,18 +25,25 @@ Open the APK on the phone and allow installs from unknown sources when
 Android asks. The first start unpacks Ubuntu (about a minute), then a short
 setup asks what you will use it for and installs matching apps.
 
-**Updating:** Mobuntu tells you when a new version is out and installs it
+**If Android says "Unsafe app blocked":** Google Play Protect shows this
+because Trenchcoat is built for an older version of Android. That is on
+purpose: newer versions do not let an app run programs from its own storage,
+which is where Ubuntu lives. If you got the APK from the Releases page above
+and want to go ahead, tap **More details**, then **Install anyway**.
+
+**Updating:** Trenchcoat tells you when a new version is out and installs it
 from inside the app (Settings → About → Check). Your Linux files and apps are
 kept.
 
-**Requirements:** Android 8.0 or newer, a few GB of free space (more for the
-apps you add), and 4 GB of RAM or more (8 GB is comfortable).
+**Requirements:** Android 8.0 or newer, about 3 GB of free space once the app
+is installed (more for the apps you add), and 4 GB of RAM or more (8 GB is
+comfortable).
 
 ## Features
 
 **The desktop**
 - XFCE desktop with Firefox, Files, Terminal and Ubuntu's Yaru look.
-- Three layouts: Mobuntu (one bar at the bottom), Windows (taskbar and Start
+- Three layouts: Trenchcoat (one bar at the bottom), Windows (taskbar and Start
   button) or Ubuntu (top bar and dock).
 - Three touch modes: **Touch** (tap where you click), **Trackpad** (slide to
   move the pointer, like a laptop trackpad) and **Stylus** (for S Pen and
@@ -60,7 +67,7 @@ apps you add), and 4 GB of RAM or more (8 GB is comfortable).
   follow Android.
 - Links, phone numbers and emails clicked in Linux open in your phone's
   apps.
-- Optional: use Mobuntu as your home screen, with phone and Linux apps in
+- Optional: use Trenchcoat as your home screen, with phone and Linux apps in
   one grid.
 
 **Docking**
@@ -89,7 +96,7 @@ See the [feature guide](docs/FEATURES.md) for the details.
 
 ## How it works
 
-Mobuntu unpacks a genuine Ubuntu 26.04 system, built from Canonical's
+Trenchcoat unpacks a genuine Ubuntu 26.04 system, built from Canonical's
 `ubuntu-base`, into the app's storage and runs it with
 [proot](https://proot-me.github.io/), so it needs no root and leaves Android
 untouched. The desktop runs on an X server inside Ubuntu and is drawn by the
@@ -117,7 +124,7 @@ native Android (Kotlin and Jetpack Compose).
 - **No camera** in Linux apps yet.
 - **Android may limit background processes.** Some phones stop apps that
   start many processes; setup shows how to turn that off.
-- Not on the Play Store: Mobuntu has to target an older Android API to run
+- Not on the Play Store: Trenchcoat has to target an older Android API to run
   Linux programs from its own storage, as Termux does.
 
 ## Building from source
@@ -140,6 +147,6 @@ attach the log to the issue.
 
 ## License
 
-Mobuntu is released under the [GNU General Public License v2.0 or later](LICENSE).
+Trenchcoat is released under the [GNU General Public License v2.0 or later](LICENSE).
 Ubuntu, Firefox and the other software it installs keep their own licenses.
-Mobuntu is an independent project and is not affiliated with Canonical.
+Trenchcoat is an independent project and is not affiliated with Canonical.

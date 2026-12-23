@@ -1,6 +1,6 @@
-# Developing Mobuntu
+# Developing Trenchcoat
 
-How Mobuntu is put together, how to build it, and the lessons learned along
+How Trenchcoat is put together, how to build it, and the lessons learned along
 the way. For what the app does, see the [README](../README.md) and the
 [feature guide](FEATURES.md).
 
@@ -37,10 +37,10 @@ The rootfs is a genuine Ubuntu 26.04 image built from Canonical's
 ## Project layout
 
 ```
-UbuntuMobile/
+Trenchcoat/
 ├── app/
 │   ├── src/main/
-│   │   ├── java/com/ubuntumobile/
+│   │   ├── java/com/trooplabs/trenchcoat/
 │   │   │   ├── MainActivity.kt          navigation shell
 │   │   │   ├── linux/                    container engine
 │   │   │   │   ├── LinuxPaths.kt         on-device layout
@@ -83,9 +83,9 @@ UbuntuMobile/
 ./gradlew :app:testArm64DebugUnitTest
 ```
 
-Build output goes to `%LOCALAPPDATA%\UbuntuMobile\build\app\outputs\apk`
-on Windows and `~/.cache/UbuntuMobile/build/app/outputs/apk` elsewhere
-(configurable with `-Pubuntumobile.buildDir=...`). Keeping build output
+Build output goes to `%LOCALAPPDATA%\Trenchcoat\build\app\outputs\apk`
+on Windows and `~/.cache/Trenchcoat/build/app/outputs/apk` elsewhere
+(configurable with `-Ptrenchcoat.buildDir=...`). Keeping build output
 outside the checkout avoids file-locking trouble when the project sits in a
 synced folder.
 
@@ -156,7 +156,7 @@ publishes them as a GitHub release and pushes the tag.
 
 `.github/workflows/build-apk.yml` runs on every push: it rebuilds the
 rootfs, runs the unit tests, builds the APK and uploads it as an artifact
-(`ubuntu-mobile-apk`).
+(`trenchcoat-apk`).
 
 ---
 
@@ -426,7 +426,7 @@ asked for it.
 
 ## Not yet done
 
-- **Steam inside Mobuntu.** It needs Valve's ARM build, FEX and GPU
+- **Steam inside Trenchcoat.** It needs Valve's ARM build, FEX and GPU
   graphics; for now Steam goes to DroidDeck (see Steam goes to DroidDeck).
 - **Hardware acceleration.** The X server runs with Mesa's software
   rasteriser, so 3D games are CPU-bound. Compositing a desktop application

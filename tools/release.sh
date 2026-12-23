@@ -58,7 +58,7 @@ fi
 DIST="$PROJECT/dist"
 rm -rf "$DIST"; mkdir -p "$DIST"
 found=0
-for apk in "$HOME"/AppData/Local/UbuntuMobile/build/app/outputs/apk/*/release/*.apk \
+for apk in "$HOME"/AppData/Local/Trenchcoat/build/app/outputs/apk/*/release/*.apk \
             "$PROJECT"/app/build/outputs/apk/*/release/*.apk; do
   [ -f "$apk" ] || continue
   cp "$apk" "$DIST/"
@@ -70,7 +70,7 @@ done
 if [ -z "$NOTES_FILE" ]; then
   NOTES_FILE="$(mktemp)"
   {
-    echo "## UbuntuMobile $VERSION"
+    echo "## Trenchcoat $VERSION"
     echo
     echo "Download the APK that matches your device:"
     echo
@@ -86,8 +86,8 @@ if [ -z "$NOTES_FILE" ]; then
     echo "https://github.com/$REPO/releases/latest/download/app-arm64-release.apk"
     echo '```'
     echo
-    echo "Uninstall the previous version before installing, so the on-device"
-    echo "Ubuntu is re-provisioned cleanly."
+    echo "Coming from Mobuntu? Keep it installed until you have moved your Linux"
+    echo "over: see \"Moving from Mobuntu\" in docs/FEATURES.md."
   } > "$NOTES_FILE"
 fi
 
@@ -112,7 +112,7 @@ gh release create "$VERSION" "${ASSETS[@]}" \
   --notes-file "$NOTES_FILE" \
   --latest
 
-git tag -a "$VERSION" -m "UbuntuMobile $VERSION"
+git tag -a "$VERSION" -m "Trenchcoat $VERSION"
 git push origin "$VERSION"
 git push origin main
 

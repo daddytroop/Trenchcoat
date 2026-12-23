@@ -1,4 +1,4 @@
-# UbuntuMobile panel for tint2.
+# Trenchcoat panel for tint2.
 #
 # tint2 is used instead of the XFCE panel because it is a plain X11
 # program, and the GTK programs do not render inside the container.

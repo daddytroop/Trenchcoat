@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================================
-# Build an Ubuntu 26.04 rootfs for UbuntuMobile.
+# Build an Ubuntu 26.04 rootfs for Trenchcoat.
 #
 #   tools/build_rootfs.sh <arm64|armhf|amd64> [lite|full]
 #
@@ -556,7 +556,7 @@ fi
 cat > "$WORK/usr/local/lib/linx/display-stop.sh" <<'DX'
 #!/bin/bash
 # Stop the X display started by display-start.sh.
-DISPLAY_NUM="${LINX_DISPLAY:-99}"
+DISPLAY_NUM="${LINX_DISPLAY:-98}"
 pkill -f "Xvfb :$DISPLAY_NUM" 2>/dev/null
 pkill -f "Xvnc :$DISPLAY_NUM" 2>/dev/null
 pkill -f "Xtigervnc :$DISPLAY_NUM" 2>/dev/null

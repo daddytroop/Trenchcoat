@@ -7,12 +7,12 @@ plugins {
 
 // A synced folder (OneDrive, Dropbox) conflicts with Gradle's
 // file-locking during incremental builds. Redirect all build output to a
-// local-disk directory (override with -Pubuntumobile.buildDir=...).
-val buildRoot: String = (findProperty("ubuntumobile.buildDir") as String?)
+// local-disk directory (override with -Ptrenchcoat.buildDir=...).
+val buildRoot: String = (findProperty("trenchcoat.buildDir") as String?)
     ?: if (System.getProperty("os.name").lowercase().contains("win")) {
-        "${System.getProperty("user.home")}/AppData/Local/UbuntuMobile/build"
+        "${System.getProperty("user.home")}/AppData/Local/Trenchcoat/build"
     } else {
-        "${System.getProperty("user.home")}/.cache/UbuntuMobile/build"
+        "${System.getProperty("user.home")}/.cache/Trenchcoat/build"
     }
 
 allprojects {

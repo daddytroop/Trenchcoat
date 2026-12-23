@@ -3,12 +3,12 @@
 #
 # There is no sound card in the container, so PulseAudio plays into a
 # virtual one ("Phone", a null sink) and streams what it plays as raw PCM
-# (48 kHz, stereo, 16-bit) on 127.0.0.1:4713. The app reads that stream and
+# (48 kHz, stereo, 16-bit) on 127.0.0.1:4723. The app reads that stream and
 # plays it through Android's speaker or headphones (AudioBridge.kt).
 #
 # The other way, the phone's microphone is "Phone microphone", the default
 # input: the app sends what the microphone hears (48 kHz, mono, 16-bit) to
-# 127.0.0.1:4714, into a second null sink whose monitor the microphone
+# 127.0.0.1:4724, into a second null sink whose monitor the microphone
 # source is made from (MicBridge.kt). linx-mic.sh tells the app when a
 # Linux app is listening, so the microphone is only on while one is.
 #
@@ -22,7 +22,7 @@ command -v pulseaudio >/dev/null 2>&1 || exit 2
 
 MIC_MODULES=(
   "module-null-sink sink_name=micsink sink_properties=device.description=Microphone-input"
-  "module-simple-protocol-tcp sink=micsink record=false playback=true listen=127.0.0.1 port=4714 rate=48000 channels=1 format=s16le"
+  "module-simple-protocol-tcp sink=micsink record=false playback=true listen=127.0.0.1 port=4724 rate=48000 channels=1 format=s16le"
   "module-remap-source master=micsink.monitor source_name=phonemic source_properties=device.description=Phone-microphone"
 )
 add_microphone() {
@@ -50,7 +50,7 @@ pulseaudio --daemonize=yes -n --exit-idle-time=-1 --disable-shm=yes \
   --log-target=file:/tmp/linx-pulseaudio.log \
   --load="module-null-sink sink_name=phone sink_properties=device.description=Phone" \
   --load="module-native-protocol-unix auth-anonymous=1" \
-  --load="module-simple-protocol-tcp source=phone.monitor record=true playback=false listen=127.0.0.1 port=4713 rate=48000 channels=2 format=s16le" \
+  --load="module-simple-protocol-tcp source=phone.monitor record=true playback=false listen=127.0.0.1 port=4723 rate=48000 channels=2 format=s16le" \
   || exit 3
 for _ in 1 2 3 4 5; do
   pactl set-default-sink phone 2>/dev/null && break

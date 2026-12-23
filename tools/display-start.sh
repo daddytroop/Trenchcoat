@@ -1,7 +1,7 @@
 #!/bin/bash
 # Start the X display + RFB export. Runs inside the Ubuntu container.
 #
-#   LINX_DISPLAY=99 LINX_RFB_PORT=5901 LINX_GEOMETRY=1024x600 display-start.sh
+#   LINX_DISPLAY=98 LINX_RFB_PORT=5921 LINX_GEOMETRY=1024x600 display-start.sh
 #
 # The backend is TigerVNC's Xvnc, with Xvfb plus x11vnc as the fallback:
 #
@@ -20,8 +20,8 @@
 # Prints DISPLAY_READY once the RFB port accepts connections.
 set -u
 
-DISPLAY_NUM="${LINX_DISPLAY:-99}"
-RFB_PORT="${LINX_RFB_PORT:-5901}"
+DISPLAY_NUM="${LINX_DISPLAY:-98}"
+RFB_PORT="${LINX_RFB_PORT:-5921}"
 GEOMETRY="${LINX_GEOMETRY:-1024x600}"
 DEPTH="${LINX_DEPTH:-24}"
 MODE="${LINX_DISPLAY_MODE:-xvnc}"
@@ -56,6 +56,12 @@ rm -f "/tmp/.X${DISPLAY_NUM}-lock" "/tmp/.X11-unix/X${DISPLAY_NUM}"
 rm -f /tmp/linx-session-bus
 # The app waits for this one to say the desktop is fully up.
 rm -f /tmp/linx-windows.log
+# A restored snapshot's desktop settings (linx-snapshot.sh) go in now, while
+# nothing is running that would write its own over them.
+if [ -d /root/.config/xfce4.restored ]; then
+  rm -rf /root/.config/xfce4
+  mv /root/.config/xfce4.restored /root/.config/xfce4
+fi
 # Every shell the app opens in the container (setup, the store, the
 # console) joins the desktop's session bus. Without an address, the first
 # program that wants a bus - Flatpak does - auto-launches a dbus-daemon of

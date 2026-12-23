@@ -16,7 +16,7 @@ case "$SCALE" in
   *) echo "usage: display-scale.sh 1|2|3" >&2; exit 2 ;;
 esac
 
-export DISPLAY="${DISPLAY:-:${LINX_DISPLAY:-99}}"
+export DISPLAY="${DISPLAY:-:${LINX_DISPLAY:-98}}"
 # xfconf lives on the desktop session's bus, not on one of our own.
 if [ -s /tmp/linx-session-bus ]; then
   DBUS_SESSION_BUS_ADDRESS="$(cat /tmp/linx-session-bus)"

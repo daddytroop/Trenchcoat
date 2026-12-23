@@ -13,7 +13,7 @@
 #     the window list: pinned apps and open windows as one row of icons,
 #     with a dot under the ones that are running, as in Ubuntu's dock.
 set -u
-export DISPLAY="${DISPLAY:-:${LINX_DISPLAY:-99}}"
+export DISPLAY="${DISPLAY:-:${LINX_DISPLAY:-98}}"
 # ("disabled:" is what /etc/profile.d/linx-session.sh sets while there is no desktop.)
 if [ "${DBUS_SESSION_BUS_ADDRESS:-disabled:}" = disabled: ] && [ -s /tmp/linx-session-bus ]; then
   DBUS_SESSION_BUS_ADDRESS="$(cat /tmp/linx-session-bus)"
@@ -233,14 +233,14 @@ entry linx-quick "Quick settings" "Wi-Fi, Bluetooth, torch, brightness and night
 # (size, full screen, performance) are where this goes (linx-apps.py hides
 # XFCE's own). Rewritten each time, so a change here reaches it.
 rm -f "$APPS/linx-display.desktop"
-entry linx-display "Display" "Screen size, full screen and performance, in Mobuntu's settings" \
-  "linx-phone mobuntu" org.xfce.settings.display \
+entry linx-display "Display" "Screen size, full screen and performance, in Trenchcoat's settings" \
+  "linx-phone trenchcoat" org.xfce.settings.display \
   "Settings;DesktopSettings;X-XFCE-SettingsDialog;X-XFCE-HardwareSettings;"
 
 # ------------------------------------------------------------ the layout
 # How the bars are laid out, as chosen in the app (Settings → Appearance),
 # which writes /tmp/linx-desktop-layout:
-#   mobuntu  one bar at the bottom: the app grid, the dock, status, clock
+#   trenchcoat  one bar at the bottom: the app grid, the dock, status, clock
 #   windows  one bar at the bottom: Start, a few launchers, the open windows
 #            with their names, status, clock
 #   ubuntu   a bar at the top (the clock in the middle, status on the
@@ -249,7 +249,7 @@ entry linx-display "Display" "Screen size, full screen and performance, in Mobun
 # bar and where the bars are. The panel follows at its next start, or at
 # once with --restart.
 LAYOUT="$(cat /tmp/linx-desktop-layout 2>/dev/null)"
-case "$LAYOUT" in windows | ubuntu) ;; *) LAYOUT=mobuntu ;; esac
+case "$LAYOUT" in windows | ubuntu) ;; *) LAYOUT=trenchcoat ;; esac
 have() { [ -n "$(get /plugins/plugin-$1)" ]; }
 ids() {
   local out="" id
@@ -272,7 +272,11 @@ separator() {
   xfconf-query -c xfce4-panel -p "/plugins/plugin-$1/style" -n -t uint -s 0
 }
 MARK_LAYOUT="$HOME/.config/xfce4/.linx-layout"
-if [ "$(cat "$MARK_LAYOUT" 2>/dev/null)" != "$LAYOUT" ]; then
+HAD_LAYOUT="$(cat "$MARK_LAYOUT" 2>/dev/null)"
+# The app's old name, in a system moved over from it: the same layout, so
+# the bar stays as it was arranged.
+[ "$HAD_LAYOUT" = mobuntu ] && HAD_LAYOUT=trenchcoat
+if [ "$HAD_LAYOUT" != "$LAYOUT" ]; then
   # The status items, in their order (some may not be installed).
   STATUS="7 12 13 14 15"
   MENU_ICON=view-app-grid-symbolic

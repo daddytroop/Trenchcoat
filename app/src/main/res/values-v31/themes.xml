@@ -2,7 +2,7 @@
 <resources>
     <!-- Android 12 and later show a splash screen while the app starts:
          dark aubergine like setup, rather than white. -->
-    <style name="Theme.UbuntuMobile" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.Trenchcoat" parent="android:Theme.Material.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowBackground">#2C001E</item>

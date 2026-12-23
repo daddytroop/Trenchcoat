@@ -1,28 +1,40 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The terminal window in one colour, for Android's themed icons. -->
+<!--
+  The phone in its coat in one colour, for Android's themed icons and the
+  status bar.
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- window outline -->
     <path
-        android:pathData="M35,34h38a6,6 0,0 1,6 6v28a6,6 0,0 1,-6 6h-38a6,6 0,0 1,-6 -6v-28a6,6 0,0 1,6 -6z"
-        android:strokeColor="#FF000000"
-        android:strokeWidth="3" />
-
-    <!-- title bar -->
-    <path
-        android:pathData="M29,44h50"
-        android:strokeColor="#FF000000"
-        android:strokeWidth="3" />
-
-    <!-- prompt -->
-    <path
-        android:pathData="M37,51.5l7,5.5l-7,5.5M49,63h12"
+        android:pathData="M40.5,57v-25.5a5.5,5.5 0,0 1,5.5 -5.5h16a5.5,5.5 0,0 1,5.5 5.5v25.5"
         android:strokeColor="#FF000000"
         android:strokeWidth="3.2"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />
+
+    <path
+        android:pathData="M47.5,37.5l6,5l-6,5"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <path
+        android:pathData="M56.5,49h6"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <path
+        android:pathData="M37,53L27.5,61.5L31,70.5L27,75.5L51.5,95L54,87L41.5,69z"
+        android:fillColor="#FF000000" />
+
+    <path
+        android:pathData="M71,53L80.5,61.5L77,70.5L81,75.5L56.5,95L54,87L66.5,69z"
+        android:fillColor="#FF000000" />
 </vector>

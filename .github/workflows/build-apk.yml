@@ -86,15 +86,15 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" app/src/main/assets/proot
 
       - name: Run the unit tests
-        run: ./gradlew -Pubuntumobile.buildDir=app/build :app:testArm64DebugUnitTest --rerun-tasks
+        run: ./gradlew -Ptrenchcoat.buildDir=app/build :app:testArm64DebugUnitTest --rerun-tasks
 
       - name: Build the APK
-        run: ./gradlew -Pubuntumobile.buildDir=app/build :app:assembleDebug
+        run: ./gradlew -Ptrenchcoat.buildDir=app/build :app:assembleDebug
 
       - name: Upload the APK
         uses: actions/upload-artifact@v4
         with:
-          name: ubuntu-mobile-apk
+          name: trenchcoat-apk
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 14
 
