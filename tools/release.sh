@@ -9,7 +9,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 PROJECT="$(cd "$SCRIPT_DIR/.." && pwd)"
-REPO="${LINX_REPO:-daddytroop/UbuntuMobile}"
+REPO="${LINX_REPO:-daddytroop/Trenchcoat}"
 
 VERSION="${1:-}"
 NOTES_FILE="${2:-}"

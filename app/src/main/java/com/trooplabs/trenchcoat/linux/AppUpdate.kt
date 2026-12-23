@@ -35,7 +35,7 @@ import java.net.URL
  */
 object AppUpdate {
     /** Where the releases are. */
-    const val REPO = "daddytroop/UbuntuMobile"
+    const val REPO = "daddytroop/Trenchcoat"
 
     /** Opens Settings, where the update is. */
     const val ACTION_SHOW = "com.trooplabs.trenchcoat.SHOW_APP_UPDATE"

@@ -1,7 +1,7 @@
 # Trenchcoat
 
-[![Build APK](https://github.com/daddytroop/UbuntuMobile/actions/workflows/build-apk.yml/badge.svg)](https://github.com/daddytroop/UbuntuMobile/actions/workflows/build-apk.yml)
-[![Latest release](https://img.shields.io/github/v/release/daddytroop/UbuntuMobile)](https://github.com/daddytroop/UbuntuMobile/releases/latest)
+[![Build APK](https://github.com/daddytroop/Trenchcoat/actions/workflows/build-apk.yml/badge.svg)](https://github.com/daddytroop/Trenchcoat/actions/workflows/build-apk.yml)
+[![Latest release](https://img.shields.io/github/v/release/daddytroop/Trenchcoat)](https://github.com/daddytroop/Trenchcoat/releases/latest)
 [![License: GPL v2+](https://img.shields.io/badge/license-GPL%20v2%2B-blue)](LICENSE)
 
 **A full Ubuntu 26.04 desktop in an Android app. No root needed.**
@@ -13,7 +13,7 @@ Flathub apps. Plug the phone into a monitor and it becomes a desktop computer.
 ## Download
 
 Get the latest APK from the
-[**Releases page**](https://github.com/daddytroop/UbuntuMobile/releases/latest):
+[**Releases page**](https://github.com/daddytroop/Trenchcoat/releases/latest):
 
 | File | For |
 |---|---|
@@ -141,7 +141,7 @@ covered in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 ## Contributing
 
 Bug reports and ideas are welcome in
-[Issues](https://github.com/daddytroop/UbuntuMobile/issues). If an app
+[Issues](https://github.com/daddytroop/Trenchcoat/issues). If an app
 won't start, tap **Share log** on the message saying it did not start, and
 attach the log to the issue.
 
