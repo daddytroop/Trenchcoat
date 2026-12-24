@@ -173,7 +173,7 @@ internal fun OneDevicePage(onRemaining: (Int) -> Unit = {}) {
         steps.size + 1,
         PhoneStep(
             "Make it your home screen",
-            if (home) "Home opens your phone and Linux apps in one place. Settings → Home screen turns it off."
+            if (home) "Home opens your phone and Linux apps in one place. Settings → Your phone turns it off."
             else "For when the phone is your only computer: Home opens your phone and Linux apps in one place, with the desktop a tap away.",
             home,
             "Use as home screen",
@@ -181,7 +181,7 @@ internal fun OneDevicePage(onRemaining: (Int) -> Unit = {}) {
     )
     Spacer(Modifier.height(8.dp))
     Text(
-        "Settings → Keep Linux running has these too. The microphone is asked for the first time a Linux app needs it.",
+        "Settings → Performance has these too. The microphone is asked for the first time a Linux app needs it.",
         color = Color.White.copy(alpha = 0.55f),
         fontSize = 12.sp,
     )

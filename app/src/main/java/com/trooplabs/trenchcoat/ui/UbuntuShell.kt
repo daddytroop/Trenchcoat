@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,19 +23,19 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DesktopWindows
@@ -46,7 +47,6 @@ import androidx.compose.material.icons.filled.VideogameAsset
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -60,31 +60,32 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.trooplabs.trenchcoat.R
+import com.trooplabs.trenchcoat.display.WindowIcon
+import com.trooplabs.trenchcoat.linux.LinuxWindow
+import com.trooplabs.trenchcoat.linux.LinuxWindows
 import com.trooplabs.trenchcoat.ui.theme.UbuntuPalette
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
  * The application launcher, shown over the Linux desktop.
  *
- * A search field, the apps in a grid and a small card with what the
- * container is running on. It is the Android side of the system, so it
+ * A search field, what is open on the desktop, the apps opened last and all
+ * of them in a grid. It is the Android side of the system, so it
  * follows Android conventions: a back arrow returns to the desktop.
  */
 @Composable
 fun UbuntuShell(
-    state: UbuntuState,
     apps: List<AppEntry>,
     /** The container's root, where the apps' icon files are. */
     iconRoot: java.io.File? = null,
@@ -93,7 +94,6 @@ fun UbuntuShell(
     wide: Boolean,
     onLaunchApp: (AppEntry) -> Unit,
     onOpenStore: () -> Unit,
-    onRefresh: () -> Unit = {},
     onBack: () -> Unit = {},
     /** Files in the Linux home folder whose names match, as paths in Linux. */
     searchFiles: suspend (String) -> List<String> = { emptyList() },
@@ -106,6 +106,10 @@ fun UbuntuShell(
      * the corner button opens the Linux desktop rather than going back.
      */
     homeMode: Boolean = false,
+    onOpenSettings: () -> Unit = {},
+    /** The desktop is up; [tmpDir], shared with Linux, has its open windows. */
+    running: Boolean = false,
+    tmpDir: java.io.File? = null,
     modifier: Modifier = Modifier,
 ) {
     var query by remember { mutableStateOf("") }
@@ -161,14 +165,53 @@ fun UbuntuShell(
     val flatpaks = filtered.filter { it.category == AppEntry.Category.FLATPAK }
     val system = filtered.filter { it.category == AppEntry.Category.SYSTEM }
 
+    val windows = LinuxWindows.watch(tmpDir, running)
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    fun openPhone(app: PhoneApp) {
+        RecentApps.opened(context, "phone:" + app.pkg)
+        PhoneApps.open(context, app.pkg)
+    }
+    fun openLinux(app: AppEntry) {
+        RecentApps.opened(context, "linux:" + app.id)
+        onLaunchApp(app)
+    }
+    // The list as it was when the screen opened: it does not shuffle under
+    // the finger as an app starts.
+    androidx.compose.runtime.LaunchedEffect(phoneAppsRead) { RecentApps.load(context) }
+    val recent = remember(phoneAppsRead, RecentApps.keys.isEmpty(), apps, phoneApps) {
+        RecentApps.keys.mapNotNull { key ->
+            val id = key.substringAfter(':')
+            if (key.startsWith("phone:")) phoneApps.firstOrNull { it.pkg == id } else apps.firstOrNull { it.id == id }
+        }
+    }
+    // As the home screen: everything, or one side of it.
+    var show by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(HomeFilter.ALL) }
+    val linuxShown = !homeMode || query.isNotBlank() || show != HomeFilter.PHONE
+    val phoneShown = homeMode && query.isBlank() && show != HomeFilter.LINUX
+
     TrenchcoatScreen(
-        title = if (homeMode) "Trenchcoat" else "Apps",
+        title = if (homeMode) rememberClock() else "Apps",
+        subtitle = if (homeMode) rememberDay() else null,
         onBack = onBack,
         modifier = modifier,
         backIcon = if (homeMode) Icons.Default.DesktopWindows else Icons.AutoMirrored.Filled.ArrowBack,
         backLabel = if (homeMode) "Open the Linux desktop" else "Back to the desktop",
         trailing = {
-            Text(rememberClock(), color = Ui.inkSoft, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            if (!homeMode) {
+                Text(rememberClock(), color = Ui.inkSoft, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.width(12.dp))
+            }
+            Box(
+                Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(Ui.card)
+                    .border(1.dp, Ui.edge, CircleShape)
+                    .pressable(onClick = onOpenSettings),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Ui.ink, modifier = Modifier.size(21.dp))
+            }
         },
     ) {
         SearchBar(
@@ -183,7 +226,17 @@ fun UbuntuShell(
                 .align(Alignment.CenterHorizontally),
         )
 
+        // The open windows and the recent apps come in above the grid just
+        // after it is drawn, and it would stay where it was, below them.
+        val grid = rememberLazyGridState()
+        var touched by remember { mutableStateOf(false) }
+        val dragged by grid.interactionSource.collectIsDraggedAsState()
+        androidx.compose.runtime.LaunchedEffect(dragged) { if (dragged) touched = true }
+        androidx.compose.runtime.LaunchedEffect(windows.isNotEmpty(), recent.isNotEmpty(), phoneApps.isNotEmpty()) {
+            if (!touched) grid.scrollToItem(0)
+        }
         LazyVerticalGrid(
+            state = grid,
             columns = GridCells.Adaptive(minSize = if (wide) 108.dp else 84.dp),
             modifier = Modifier
                 .weight(1f)
@@ -193,34 +246,69 @@ fun UbuntuShell(
             contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            if (query.isBlank() && (homeMode || windows.isNotEmpty())) {
+                item(key = "desktop", span = { GridItemSpan(maxLineSpan) }) {
+                    DesktopCard(running, windows, onOpen = onBack) { w ->
+                        scope.launch(Dispatchers.IO) { LinuxWindows.ask("focus", w.id) }
+                        onBack()
+                    }
+                }
+            }
+            if (query.isBlank() && recent.isNotEmpty()) {
+                item(key = "recent", span = { GridItemSpan(maxLineSpan) }) {
+                    Column {
+                        SectionLabel("Recent")
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                            recent.forEach { app ->
+                                Box(Modifier.width(84.dp)) {
+                                    when (app) {
+                                        is PhoneApp -> PhoneAppTile(app) { openPhone(app) }
+                                        is AppEntry -> AppTile(app = app, iconRoot = iconRoot, onClick = { openLinux(app) }, onPin = onPin.takeIf { app.isLinuxApp })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (homeMode && query.isBlank()) {
+                item(key = "filter", span = { GridItemSpan(maxLineSpan) }) {
+                    Row(
+                        Modifier.padding(start = 6.dp, top = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HomeFilter.entries.forEach { f -> Chip(f.label, show == f) { show = f } }
+                    }
+                }
+            }
+            if (phoneShown) {
                 item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Phone apps") }
                 items(phoneApps, key = { "home:" + it.pkg }) { app ->
-                    PhoneAppTile(app) { PhoneApps.open(context, app.pkg) }
+                    PhoneAppTile(app) { openPhone(app) }
                 }
             }
-            if (homeMode && query.isBlank() && linuxApps.isNotEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Linux apps") }
+            if (linuxShown && linuxApps.isNotEmpty()) {
+                if (query.isBlank()) item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Linux apps") }
+                items(linuxApps, key = { it.id }) { app ->
+                    AppTile(app = app, iconRoot = iconRoot, onClick = { openLinux(app) }, onPin = onPin.takeIf { app.isLinuxApp })
+                }
             }
-            items(linuxApps, key = { it.id }) { app ->
-                AppTile(app = app, iconRoot = iconRoot, onClick = { onLaunchApp(app) }, onPin = onPin.takeIf { app.isLinuxApp })
-            }
-            if (flatpaks.isNotEmpty()) {
+            if (linuxShown && flatpaks.isNotEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("From Flathub") }
                 items(flatpaks, key = { it.id }) { app ->
-                    AppTile(app = app, iconRoot = iconRoot, onClick = { onLaunchApp(app) }, onPin = onPin.takeIf { app.isLinuxApp })
+                    AppTile(app = app, iconRoot = iconRoot, onClick = { openLinux(app) }, onPin = onPin.takeIf { app.isLinuxApp })
                 }
             }
-            if (system.isNotEmpty()) {
+            if (linuxShown && system.isNotEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("System") }
                 items(system, key = { it.id }) { app ->
-                    AppTile(app = app, iconRoot = iconRoot, onClick = { onLaunchApp(app) }, onPin = onPin.takeIf { app.isLinuxApp })
+                    AppTile(app = app, iconRoot = iconRoot, onClick = { openLinux(app) }, onPin = onPin.takeIf { app.isLinuxApp })
                 }
             }
             if (phoneMatches.isNotEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("On the phone") }
                 items(phoneMatches, key = { "phone:" + it.pkg }) { app ->
-                    PhoneAppTile(app) { PhoneApps.open(context, app.pkg) }
+                    PhoneAppTile(app) { openPhone(app) }
                 }
             }
             if (fileMatches.isNotEmpty()) {
@@ -259,18 +347,12 @@ fun UbuntuShell(
                     }
                 }
             }
-            if (query.isBlank()) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    SystemCard(
-                        state = state,
-                        onRefresh = onRefresh,
-                        modifier = Modifier.padding(top = 20.dp, start = 4.dp, end = 4.dp),
-                    )
-                }
-            }
         }
     }
 }
+
+/** What the home screen's grid shows. */
+private enum class HomeFilter(val label: String) { ALL("All"), PHONE("Phone"), LINUX("Linux") }
 
 /** A launcher app on the phone, for the search. */
 data class PhoneApp(val pkg: String, val label: String, val icon: androidx.compose.ui.graphics.ImageBitmap?)
@@ -400,44 +482,6 @@ private fun TileLabel(text: String) {
     )
 }
 
-/** Overview search box. */
-@Composable
-private fun SearchField(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .height(48.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(Color.White.copy(alpha = 0.14f))
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Default.Search, contentDescription = null, tint = Color.White.copy(alpha = 0.8f))
-        Spacer(Modifier.width(12.dp))
-        Box(Modifier.weight(1f)) {
-            if (query.isEmpty()) {
-                Text("Search apps, files and Flathub", color = Color.White.copy(alpha = 0.6f), fontSize = 16.sp)
-            }
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = TextStyle(color = Color.White, fontSize = 16.sp),
-                cursorBrush = SolidColor(Color.White),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        if (query.isNotEmpty()) {
-            IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.Close, contentDescription = "Clear", tint = Color.White)
-            }
-        }
-    }
-}
-
 /** The icon the launcher draws for an app. */
 private fun iconFor(app: AppEntry): ImageVector = when (app.id) {
     "terminal" -> Icons.Default.Terminal
@@ -558,41 +602,14 @@ fun AppTile(
     }
 }
 
-/** What the container is running on, read from the guest. */
-@Composable
-private fun SystemCard(state: UbuntuState, onRefresh: () -> Unit, modifier: Modifier = Modifier) {
-    val info = state.guestInfo
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(Ui.cardShape)
-            .background(Ui.card)
-            .border(1.dp, Ui.edge, Ui.cardShape)
-            .padding(18.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            UbuntuLogo(28.dp)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(info.prettyName, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                Text(
-                    "Running under proot on Android",
-                    color = Color.White.copy(alpha = 0.65f),
-                    fontSize = 12.sp,
-                )
-            }
-            IconButton(onClick = onRefresh) {
-                Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color.White.copy(alpha = 0.8f))
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        InfoRow("Architecture", info.architecture)
-        InfoRow("Kernel", info.kernel.substringBefore('-'))
-        InfoRow("Flatpak", info.flatpakVersion.removePrefix("Flatpak "))
-        InfoRow("Flathub", if (info.flathubRemotes.isEmpty()) "not configured" else "configured")
-        InfoRow("Storage", diskSummary(info.diskUsage))
-    }
-}
+/** What Linux runs on, for Settings' About. */
+fun systemInfo(info: GuestInfo): List<Pair<String, String>> = listOf(
+    "Architecture" to info.architecture,
+    "Kernel" to info.kernel.substringBefore('-'),
+    "Flatpak" to info.flatpakVersion.removePrefix("Flatpak "),
+    "Flathub" to if (info.flathubRemotes.isEmpty()) "not configured" else "configured",
+    "Storage" to diskSummary(info.diskUsage),
+).filter { it.second.isNotBlank() && it.second != "-" }
 
 /** "/dev/block/dm-40 7.8G 2.5G 5.2G 33% /" becomes "5.2G free of 7.8G". */
 private fun diskSummary(df: String): String {
@@ -600,28 +617,87 @@ private fun diskSummary(df: String): String {
     return if (fields.size >= 4) "${fields[3]} free of ${fields[1]}" else df.ifBlank { "-" }
 }
 
+/**
+ * The way to the Linux desktop, with the windows open on it: a tap on one
+ * goes straight to it.
+ */
 @Composable
-private fun InfoRow(label: String, value: String) {
-    Row(
-        modifier = Modifier
+private fun DesktopCard(running: Boolean, windows: List<LinuxWindow>, onOpen: () -> Unit, onOpenWindow: (LinuxWindow) -> Unit) {
+    Column(
+        Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .padding(horizontal = 6.dp)
+            .clip(Ui.cardShape)
+            .background(Brush.linearGradient(listOf(Ui.accent.copy(alpha = 0.42f), Ui.card)))
+            .border(1.dp, Ui.edge, Ui.cardShape)
+            .clickable(onClick = onOpen)
+            .padding(16.dp),
     ) {
-        Text(label, color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp)
-        Text(
-            value,
-            color = Color.White,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.End,
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .padding(start = 12.dp),
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconBadge(Icons.Default.DesktopWindows, size = 42.dp)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Linux desktop", color = Ui.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    when {
+                        !running -> "Starting…"
+                        windows.isEmpty() -> "Running, nothing open"
+                        windows.size == 1 -> "1 window open"
+                        else -> "${windows.size} windows open"
+                    },
+                    color = Ui.inkSoft,
+                    fontSize = 12.5.sp,
+                )
+            }
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Ui.inkSoft)
+        }
+        if (windows.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 12.dp).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                windows.forEach { w ->
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.Black.copy(alpha = 0.25f))
+                            .clickable { onOpenWindow(w) }
+                            .padding(start = 8.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        WindowIcon(w, 26.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(w.appName, color = Ui.ink, fontSize = 13.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
     }
+}
+
+/**
+ * The apps opened last, phone and Linux together, newest first; kept as
+ * "linux:firefox" and "phone:com.android.chrome".
+ */
+object RecentApps {
+    private const val KEY = "recent_apps"
+    const val MOST = 8
+
+    var keys by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    fun load(context: android.content.Context) {
+        val saved = context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).getString(KEY, null)
+        keys = saved.orEmpty().lines().filter { it.isNotBlank() }
+    }
+
+    fun opened(context: android.content.Context, key: String) {
+        keys = push(keys, key)
+        context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).edit()
+            .putString(KEY, keys.joinToString("\n")).apply()
+    }
+
+    fun push(keys: List<String>, key: String): List<String> = (listOf(key) + (keys - key)).take(MOST)
 }
 
 /** The app's mark: its launcher icon, in a circle. */
@@ -657,6 +733,21 @@ fun rememberClock(): String {
         while (true) {
             text = format.format(java.util.Date())
             kotlinx.coroutines.delay(10_000)
+        }
+    }
+    return text
+}
+
+/** Today, for the home screen: "Wednesday 23 December", the way the phone's language writes it. */
+@Composable
+private fun rememberDay(): String {
+    var text by remember { mutableStateOf("") }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val locale = java.util.Locale.getDefault()
+        val format = java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale, "EEEEdMMMM"), locale)
+        while (true) {
+            text = format.format(java.util.Date())
+            kotlinx.coroutines.delay(30_000)
         }
     }
     return text

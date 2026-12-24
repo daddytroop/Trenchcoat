@@ -26,7 +26,9 @@ import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.DropdownMenu
@@ -353,6 +355,8 @@ private fun TrackpadBar(connected: Boolean, actions: DisplayActions, onShowOnPho
                 MenuEntry("Files", Icons.Default.Folder) { menu = false; actions.onOpenFiles() }
                 MenuEntry("Software", Icons.Default.ShoppingBag) { menu = false; actions.onOpenStore() }
                 MenuEntry("Reconnect display", Icons.Default.Refresh) { menu = false; actions.onReconnect() }
+                MenuEntry("Settings", Icons.Default.Settings) { menu = false; actions.onOpenSettings() }
+                MenuEntry("Power", Icons.Default.PowerSettingsNew) { menu = false; actions.onPower() }
             }
         }
     }

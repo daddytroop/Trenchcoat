@@ -63,13 +63,18 @@ object NotificationBridge {
      * False when there is no launcher to take it (the desktop is not up, or
      * is an older one): the caller then starts it the old way.
      */
-    fun launch(argv: List<String>, env: Map<String, String>, name: String?): Boolean = synchronized(launcherLock) {
+    fun launch(argv: List<String>, env: Map<String, String>, name: String?): Boolean {
+        val request = JSONObject()
+            .put("argv", org.json.JSONArray(argv))
+            .put("env", JSONObject(env))
+        if (name != null) request.put("name", name)
+        return ask(request)
+    }
+
+    /** Hand the desktop's launcher a request; false when it did not take it. */
+    internal fun ask(request: JSONObject): Boolean = synchronized(launcherLock) {
         val socket = launcher ?: return false
         try {
-            val request = JSONObject()
-                .put("argv", org.json.JSONArray(argv))
-                .put("env", JSONObject(env))
-            if (name != null) request.put("name", name)
             socket.outputStream.write((request.toString() + "\n").toByteArray())
             socket.outputStream.flush()
             // It says "ok" when it has the request; silence means it is gone.

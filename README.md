@@ -32,7 +32,7 @@ which is where Ubuntu lives. If you got the APK from the Releases page above
 and want to go ahead, tap **More details**, then **Install anyway**.
 
 **Updating:** Trenchcoat tells you when a new version is out and installs it
-from inside the app (Settings → About → Check). Your Linux files and apps are
+from inside the app (Settings → About and updates → Check). Your Linux files and apps are
 kept.
 
 **Requirements:** Android 8.0 or newer, about 3 GB of free space once the app

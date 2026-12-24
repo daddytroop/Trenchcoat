@@ -193,6 +193,12 @@ STYLE="$BEGIN
   padding-right: 1px;
   margin: 0;
 }
+/* Each is as wide as the bar is high, more than its icon needs: without
+   this the clock is pushed off the edge once an app adds a tray icon. */
+#genmon-12 button, #pulseaudio-13 button, #genmon-14 button, #notification-plugin-15 {
+  margin-left: -6px;
+  margin-right: -6px;
+}
 $END"
 mkdir -p "$(dirname "$CSS")"
 OLD="$(cat "$CSS" 2>/dev/null)"
@@ -285,6 +291,7 @@ if [ "$HAD_LAYOUT" != "$LAYOUT" ]; then
     windows)
       MENU_ICON=start-here
       # shellcheck disable=SC2046
+      # Lower than the others: it has the most to fit across a phone.
       panel_props 1 "p=8;x=0;y=0" 100 false 40
       xfconf-query -c xfce4-panel -p /plugins/plugin-5/show-labels -n -t bool -s true
       # The launchers with the apps' own entries (and so their Yaru icons).
@@ -308,7 +315,7 @@ if [ "$HAD_LAYOUT" != "$LAYOUT" ]; then
       xfconf-query -c xfce4-panel -p /panels/panel-2/dark-mode -n -t bool -s true
       # shellcheck disable=SC2086,SC2046
       xfconf-query -c xfce4-panel -p /panels/panel-2/plugin-ids -n --force-array $(ids 20 8 21 $STATUS 9)
-      panel_props 1 "p=10;x=0;y=0" 1 true 48
+      panel_props 1 "p=10;x=0;y=0" 1 true 52
       if have 11; then
         # shellcheck disable=SC2046
         xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids -n --force-array $(ids 11 1)
@@ -319,7 +326,7 @@ if [ "$HAD_LAYOUT" != "$LAYOUT" ]; then
       xfconf-query -c xfce4-panel -p /panels -n --force-array -t int -s 1 -t int -s 2
       ;;
     *)
-      panel_props 1 "p=8;x=0;y=0" 100 false 40
+      panel_props 1 "p=8;x=0;y=0" 100 false 44
       if have 11 && [ "$(get /plugins/plugin-11)" = docklike ]; then
         # shellcheck disable=SC2086,SC2046
         xfconf-query -c xfce4-panel -p /panels/panel-1/plugin-ids -n --force-array $(ids 1 11 6 $STATUS 8 9)
@@ -336,6 +343,18 @@ if [ "$HAD_LAYOUT" != "$LAYOUT" ]; then
   mkdir -p "$(dirname "$MARK_LAYOUT")"
   echo "$LAYOUT" >"$MARK_LAYOUT"
   CHANGED=1
+fi
+
+# The bar was 40 high until 0.21.1: small for a thumb. Once, and only where
+# it is still that; a bar someone has sized is left alone, and so is the
+# Windows layout's.
+MARK_SIZE="$HOME/.config/xfce4/.linx-bar-size"
+if [ ! -e "$MARK_SIZE" ]; then
+  if [ "$LAYOUT" = trenchcoat ] && [ "$(get /panels/panel-1/size)" = 40 ]; then
+    xfconf-query -c xfce4-panel -p /panels/panel-1/size -n -t uint -s 44
+    CHANGED=1
+  fi
+  touch "$MARK_SIZE"
 fi
 
 if [ "$CHANGED" = 1 ] && [ "${1:-}" = --restart ] && pgrep -x xfce4-panel >/dev/null; then

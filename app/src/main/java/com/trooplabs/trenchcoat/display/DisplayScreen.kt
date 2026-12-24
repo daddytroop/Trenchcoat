@@ -92,8 +92,8 @@ class DisplayActions(
     val onOpenSettings: () -> Unit = {},
     /** Turn Linux off, or restart it (the menu's Power). */
     val onPower: () -> Unit = {},
-    /** Choose how touches work the mouse (TouchInput). */
-    val onTouchMode: () -> Unit = {},
+    /** Linux's /tmp, where the list of its open windows is (LinuxWindows). */
+    val tmpDir: java.io.File? = null,
     /** What is happening with the browser, e.g. "Installing Firefox…"; null when it is ready. */
     val browserNote: String? = null,
     /** The apps chosen at setup installing; null when there is nothing to show. */
@@ -126,7 +126,7 @@ fun DisplayScreen(
     /** Drawn over the desktop, e.g. the gamepad; touches it leaves alone reach the desktop. */
     overlay: @Composable () -> Unit = {},
 ) {
-    var menuOpen by remember { mutableStateOf(false) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { MenuPlace.open = false } }
     Box(modifier.fillMaxSize().background(Color.Black)) {
         DesktopSurface(
             session = session,
@@ -137,12 +137,12 @@ fun DisplayScreen(
         overlay()
         SetupBanner(actions.setup, actions.onRetrySetup, Modifier.align(Alignment.TopCenter), actions.onShareSetupLog, actions.onDismissSetup)
         OpeningPill(actions.opening, Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp))
-        MenuHandle(connected = session.connected, onClick = { menuOpen = true })
+        MenuHandle(connected = session.connected, onClick = { MenuPlace.open = true })
         DesktopMenu(
-            open = menuOpen,
+            open = MenuPlace.open,
             connected = session.connected,
             actions = actions,
-            onDismiss = { menuOpen = false },
+            onDismiss = { MenuPlace.open = false },
         )
     }
 }

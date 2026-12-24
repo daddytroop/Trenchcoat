@@ -380,7 +380,7 @@ fun OnboardingScreen(
                 text = {
                     Text(
                         "Without them, Android closes Linux apps while they start or run in the background. " +
-                            "They take a minute; Settings → Keep Linux running has them later too.",
+                            "They take a minute; Settings → Performance has them later too.",
                     )
                 },
                 confirmButton = { androidx.compose.material3.TextButton({ askSkip = false }) { Text("Do them now") } },

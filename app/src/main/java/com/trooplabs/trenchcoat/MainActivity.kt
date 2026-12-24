@@ -300,6 +300,10 @@ fun UbuntuApp(
     // available as an overlay/secondary screen.
     var screen by remember { mutableStateOf(Screen.DISPLAY) }
 
+    // The page of Settings being shown; null is the list of them.
+    var settingsPage by remember { mutableStateOf<com.trooplabs.trenchcoat.ui.SettingsPage?>(null) }
+    LaunchedEffect(screen) { if (screen != Screen.SETTINGS && screen != Screen.ONBOARDING) settingsPage = null }
+
     // What the back button does. The Linux desktop is the main screen, so
     // the back button leaves it for the app launcher rather than closing
     // the app.
@@ -308,7 +312,12 @@ fun UbuntuApp(
         registerBack {
             when (screen) {
                 Screen.DISPLAY -> {
-                    screen = Screen.DESKTOP
+                    if (com.trooplabs.trenchcoat.display.MenuPlace.open) com.trooplabs.trenchcoat.display.MenuPlace.open = false
+                    else screen = Screen.DESKTOP
+                    true
+                }
+                Screen.SETTINGS -> {
+                    if (settingsPage != null) settingsPage = null else screen = Screen.DISPLAY
                     true
                 }
                 // As the phone's home screen there is nothing to go back to.
@@ -478,7 +487,10 @@ fun UbuntuApp(
                     takeScreenshot()
                 }
                 event == "lock" -> com.trooplabs.trenchcoat.display.PhoneExtras.locked = true
-                event == "trenchcoat-settings" -> screen = Screen.SETTINGS
+                event == "trenchcoat-settings" -> {
+                    settingsPage = com.trooplabs.trenchcoat.ui.SettingsPage.SCREEN
+                    screen = Screen.SETTINGS
+                }
                 event.startsWith("print:") -> {
                     // Only what the Linux printer wrote, in the shared /tmp.
                     val path = event.removePrefix("print:")
@@ -1209,11 +1221,11 @@ fun UbuntuApp(
     // hide until swiped in (unless switched off in Settings).
     val activityWindow = (context as? android.app.Activity)?.window
     val rootView = LocalView.current
-    LaunchedEffect(fullScreen, screen, docked, state.isInstalled) {
+    LaunchedEffect(fullScreen, screen, docked, state.isInstalled, onboarded) {
         val window = activityWindow ?: return@LaunchedEffect
         val controller = androidx.core.view.WindowCompat.getInsetsController(window, rootView)
         val bars = androidx.core.view.WindowInsetsCompat.Type.systemBars()
-        if (state.isInstalled && fullScreen && screen == Screen.DISPLAY && !docked) {
+        if (state.isInstalled && onboarded && fullScreen && screen == Screen.DISPLAY && !docked) {
             controller.systemBarsBehavior =
                 androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(bars)
@@ -1257,43 +1269,7 @@ fun UbuntuApp(
     // An app that stopped before showing a window: its name, why (the last
     // telling line of its output) and its log (linx-apps.py's supervise).
     var launchFailure by remember { mutableStateOf<Triple<String, String, java.io.File>?>(null) }
-    // The menu's Touch mode: how a finger works the mouse.
-    var touchModeAsked by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { com.trooplabs.trenchcoat.display.TouchInput.load(context) }
-    if (touchModeAsked) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { touchModeAsked = false },
-            title = { androidx.compose.material3.Text("Touch mode") },
-            text = {
-                androidx.compose.foundation.layout.Column(
-                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
-                ) {
-                    com.trooplabs.trenchcoat.display.TouchMode.entries.forEach { m ->
-                        val selected = com.trooplabs.trenchcoat.display.TouchInput.mode == m
-                        androidx.compose.foundation.layout.Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-                                .clickable {
-                                    com.trooplabs.trenchcoat.display.TouchInput.set(context, m)
-                                    touchModeAsked = false
-                                }
-                                .padding(vertical = 8.dp, horizontal = 4.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            androidx.compose.material3.RadioButton(selected = selected, onClick = null)
-                            androidx.compose.foundation.layout.Spacer(Modifier.width(10.dp))
-                            androidx.compose.foundation.layout.Column {
-                                androidx.compose.material3.Text(m.label, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
-                                androidx.compose.material3.Text(m.detail, fontSize = 13.sp)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { androidx.compose.material3.TextButton({ touchModeAsked = false }) { androidx.compose.material3.Text("Done") } },
-        )
-    }
     // The menu's Power: turn Linux off or restart it.
     var powerAsked by remember { mutableStateOf(false) }
     if (powerAsked) {
@@ -1497,8 +1473,9 @@ fun UbuntuApp(
     // Once, when the desktop is first up: Android's background limits would
     // stop Linux behind the user's back, so say where to lift them.
     var showLimitsHint by remember { mutableStateOf(false) }
-    LaunchedEffect(session.connected) {
-        if (!session.connected || prefs.getBoolean("limits_hint_shown", false)) return@LaunchedEffect
+    LaunchedEffect(session.connected, onboarded) {
+        // Not over setup, which has a page about them.
+        if (!session.connected || !onboarded || prefs.getBoolean("limits_hint_shown", false)) return@LaunchedEffect
         delay(3000)
         if (com.trooplabs.trenchcoat.linux.BackgroundLimits.childProcessesLimited(context) ||
             com.trooplabs.trenchcoat.linux.BackgroundLimits.batteryRestricted(context)
@@ -1523,6 +1500,7 @@ fun UbuntuApp(
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = {
                     done()
+                    settingsPage = com.trooplabs.trenchcoat.ui.SettingsPage.PERFORMANCE
                     screen = Screen.SETTINGS
                 }) { Text("Show me") }
             },
@@ -1736,7 +1714,9 @@ fun UbuntuApp(
                 else state.installedApps + AppCatalog.device
             }
             UbuntuShell(
-                state = state,
+                running = session.connected,
+                tmpDir = vm.paths.sharedTmpDir,
+                onOpenSettings = { screen = Screen.SETTINGS },
                 apps = apps,
                 homeMode = isHomeApp,
                 iconRoot = vm.paths.root,
@@ -1788,7 +1768,6 @@ fun UbuntuApp(
                 },
                 searchFiles = { q -> searchHome(q) },
                 onOpenFile = { path -> openFileInLinux(path) },
-                onRefresh = { vm.refreshSystemInfo() },
                 onBack = { screen = Screen.DISPLAY },
                 // The backdrop runs under the system bars; the page is padded.
                 modifier = Modifier
@@ -1831,7 +1810,12 @@ fun UbuntuApp(
         }
 
         Screen.SETTINGS -> {
+            LaunchedEffect(Unit) { vm.refreshSystemInfo() }
             SettingsScreen(
+                page = settingsPage,
+                onPage = { settingsPage = it },
+                onPower = { powerAsked = true },
+                systemInfo = com.trooplabs.trenchcoat.ui.systemInfo(state.guestInfo),
                 desktopLayout = desktopLayout,
                 onDesktopLayout = {
                     desktopLayout = it
@@ -1961,7 +1945,7 @@ fun UbuntuApp(
                 },
                 onOpenSettings = { screen = Screen.SETTINGS },
                 onPower = { powerAsked = true },
-                onTouchMode = { touchModeAsked = true },
+                tmpDir = vm.paths.sharedTmpDir,
                 browserNote = browserNote,
                 setup = setupStatus,
                 onRetrySetup = { if (!browserBusy) scope.launch { runSetup() } },

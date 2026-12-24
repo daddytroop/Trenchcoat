@@ -9,6 +9,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BatterySaver
@@ -43,7 +45,13 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Mouse
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -65,12 +73,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.trooplabs.trenchcoat.display.TouchInput
+import com.trooplabs.trenchcoat.display.TouchMode
 
-/**
- * How big the desktop is drawn on the phone. The X screen's short side is
- * this many pixels, with everything doubled; more pixels means smaller
- * text and windows, and more room.
- */
 /** How the desktop's bars are laid out (linx-panel.sh does it). */
 enum class DesktopLayout(val id: String, val label: String, val detail: String) {
     TRENCHCOAT("trenchcoat", "Trenchcoat", "One bar at the bottom: the app grid, your apps as icons, and the clock."),
@@ -78,6 +83,11 @@ enum class DesktopLayout(val id: String, val label: String, val detail: String) 
     UBUNTU("ubuntu", "Ubuntu", "A top bar with the clock in the middle, and a dock of apps at the bottom."),
 }
 
+/**
+ * How big the desktop is drawn on the phone. The X screen's short side is
+ * this many pixels, with everything doubled; more pixels means smaller
+ * text and windows, and more room.
+ */
 enum class DesktopSize(val label: String, val detail: String, val shortSide: Int) {
     COMPACT("Compact", "Most room; small text", 1080),
     STANDARD("Standard", "Sized for a 6-inch phone", 900),
@@ -85,8 +95,8 @@ enum class DesktopSize(val label: String, val detail: String, val shortSide: Int
 }
 
 /**
- * The app's own settings, outside the Linux desktop: what needs attention
- * first, then how it looks, how it sits with the phone, and Linux itself.
+ * The app's own settings, outside the Linux desktop: a list of pages, each
+ * saying how it is set now, with what needs attention above them.
  */
 @Composable
 fun SettingsScreen(
@@ -134,214 +144,339 @@ fun SettingsScreen(
     /** Where weekly snapshots go, or null when they are off. */
     weeklyFolder: String? = null,
     onWeekly: (Boolean) -> Unit = {},
+    /** The page being shown, or null for the list of them. */
+    page: SettingsPage?,
+    onPage: (SettingsPage?) -> Unit,
+    /** Turn Linux off, or restart it. */
+    onPower: () -> Unit,
+    /** What Linux runs on, for About: names and values. */
+    systemInfo: List<Pair<String, String>> = emptyList(),
     versionName: String,
     ubuntuVersion: String,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    TrenchcoatScreen(title = "Settings", onBack = onClose, modifier = modifier) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .topFade()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = Ui.gutter)
-                .padding(top = 6.dp, bottom = 28.dp)
-                .widthIn(max = Ui.maxWidth)
-                .align(Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(22.dp),
+    // What stops Linux from running well comes first, and only while there
+    // is something to do about it.
+    val needsCare = childProcessesLimited == true || batteryRestricted
+    androidx.compose.runtime.key(page) {
+        TrenchcoatScreen(
+            title = page?.title ?: "Settings",
+            onBack = { if (page != null) onPage(null) else onClose() },
+            modifier = modifier,
+            backLabel = if (page != null) "Back to Settings" else "Back to the desktop",
         ) {
-            Hero(versionName, ubuntuVersion)
-            AppUpdateCard()
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .topFade()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = Ui.gutter)
+                    .padding(top = 6.dp, bottom = 28.dp)
+                    .widthIn(max = Ui.maxWidth)
+                    .align(Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                when (page) {
+                    null -> {
+                        Hero(versionName, ubuntuVersion)
+                        AppUpdateCard()
+                        if (needsCare) CareCard { onPage(SettingsPage.PERFORMANCE) }
+                        val line: (SettingsPage) -> String = {
+                            when (it) {
+                                SettingsPage.LOOK -> listOfNotNull(
+                                    look?.let { l -> if (l.dark) "Dark" else "Light" },
+                                    look?.accent?.label,
+                                    desktopLayout.label + " layout",
+                                ).joinToString(" · ")
+                                SettingsPage.SCREEN -> TouchInput.mode.label + " · " + desktopSize.label + if (fullScreen) " · Full screen" else ""
+                                SettingsPage.PERFORMANCE -> performance.label + if (needsCare) " · Needs a look" else ""
+                                SettingsPage.PHONE -> "Notifications, folders, home screen"
+                                SettingsPage.LINUX -> "Setup, app stores, Firefox"
+                                SettingsPage.SNAPSHOTS -> if (snapshotBusy) snapshotNote ?: "Working…" else if (weeklyFolder != null) "Saved every week" else "Back up and restore Linux"
+                                SettingsPage.ABOUT -> "Version $versionName"
+                            }
+                        }
+                        listOf(
+                            listOf(SettingsPage.LOOK, SettingsPage.SCREEN, SettingsPage.PERFORMANCE),
+                            listOf(SettingsPage.PHONE, SettingsPage.LINUX, SettingsPage.SNAPSHOTS),
+                            listOf(SettingsPage.ABOUT),
+                        ).forEach { pages ->
+                            GlassCard(padding = 0.dp) {
+                                pages.forEachIndexed { i, p ->
+                                    if (i > 0) RowDivider()
+                                    SettingRow(p.icon, p.title, line(p), tint = p.tint, onClick = { onPage(p) }) { Chevron() }
+                                }
+                                if (SettingsPage.ABOUT in pages) {
+                                    RowDivider()
+                                    SettingRow(
+                                        Icons.Default.PowerSettingsNew,
+                                        "Power",
+                                        "Turn Linux off, or restart it",
+                                        tint = Color(0xFFEF4444),
+                                        onClick = onPower,
+                                    ) { Chevron() }
+                                }
+                            }
+                        }
+                    }
 
-            // What stops Linux from running well comes first, and only
-            // while there is something to do about it.
-            val needsCare = childProcessesLimited == true || batteryRestricted
-            if (childProcessesLimited != null && needsCare) {
-                KeepRunning(childProcessesLimited, canTurnOffChildLimits, batteryRestricted, onOpenDeveloperOptions, onAskBattery)
-            }
-
-            if (look != null) {
-                Group("Appearance") {
-                    SettingRow(
-                        Icons.Default.AutoAwesome,
-                        "Match my phone",
-                        "Dark mode and the colour follow Android's. Picking one below turns this off.",
-                    ) { AccentSwitch(matchPhone, onMatchPhone) }
-                    RowDivider()
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Label(Icons.Default.Palette, "Linux's look")
-                        Segmented(listOf(false, true), look.dark, { if (it) "Dark" else "Light" }, { onLook(look.copy(dark = it)) })
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Accent.entries.forEach { accent ->
-                                val selected = look.accent == accent
-                                val grow by animateFloatAsState(if (selected) 1.15f else 1f, spring(dampingRatio = 0.45f), label = "accent")
-                                Box(
-                                    Modifier
-                                        .graphicsLayer { scaleX = grow; scaleY = grow }
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(accent.color))
-                                        .border(if (selected) 3.dp else 0.dp, Color.White, CircleShape)
-                                        .clickable { onLook(look.copy(accent = accent)) },
-                                    contentAlignment = Alignment.Center,
+                    SettingsPage.LOOK -> {
+                        if (look != null) {
+                            GlassCard(padding = 0.dp) {
+                            SettingRow(
+                                Icons.Default.AutoAwesome,
+                                "Match my phone",
+                                "Dark mode and the colour follow Android's. Picking one below turns this off.",
+                            ) { AccentSwitch(matchPhone, onMatchPhone) }
+                                RowDivider()
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                Label(Icons.Default.Palette, "Linux's look")
+                                Segmented(listOf(false, true), look.dark, { if (it) "Dark" else "Light" }, { onLook(look.copy(dark = it)) })
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Accent.entries.forEach { accent ->
+                                        val selected = look.accent == accent
+                                        val grow by animateFloatAsState(if (selected) 1.15f else 1f, spring(dampingRatio = 0.45f), label = "accent")
+                                        Box(
+                                            Modifier
+                                                .graphicsLayer { scaleX = grow; scaleY = grow }
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(accent.color))
+                                                .border(if (selected) 3.dp else 0.dp, Color.White, CircleShape)
+                                                .clickable { onLook(look.copy(accent = accent)) },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (selected) Icon(Icons.Default.Check, contentDescription = accent.label, tint = Color.White, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    if (selected) Icon(Icons.Default.Check, contentDescription = accent.label, tint = Color.White, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Wallpaper.entries.forEach { w ->
-                                val selected = look.wallpaper == w
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    WallpaperThumb(
-                                        w,
-                                        Modifier
-                                            .size(width = 62.dp, height = 100.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .border(
-                                                if (selected) 3.dp else 1.dp,
-                                                if (selected) Color.White else Ui.edge,
-                                                RoundedCornerShape(14.dp),
+                                    Wallpaper.entries.forEach { w ->
+                                        val selected = look.wallpaper == w
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            WallpaperThumb(
+                                                w,
+                                                Modifier
+                                                    .size(width = 62.dp, height = 100.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .border(
+                                                        if (selected) 3.dp else 1.dp,
+                                                        if (selected) Color.White else Ui.edge,
+                                                        RoundedCornerShape(14.dp),
+                                                    )
+                                                    .clickable { onLook(look.copy(wallpaper = w)) },
                                             )
-                                            .clickable { onLook(look.copy(wallpaper = w)) },
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(w.label, color = if (selected) Ui.ink else Ui.inkFaint, fontSize = 11.sp)
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(w.label, color = if (selected) Ui.ink else Ui.inkFaint, fontSize = 11.sp)
+                                        }
+                                    }
                                 }
+                            }
+                            }
+                        }
+                        GlassCard(padding = 0.dp) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Label(Icons.Default.ViewQuilt, "Layout")
+                                Segmented(DesktopLayout.entries, desktopLayout, { it.label }, onDesktopLayout)
+                                Text(desktopLayout.detail, color = Ui.inkSoft, fontSize = 12.5.sp)
                             }
                         }
                     }
-                    RowDivider()
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Label(Icons.Default.ViewQuilt, "Layout")
-                        Segmented(DesktopLayout.entries, desktopLayout, { it.label }, onDesktopLayout)
-                        Text(desktopLayout.detail, color = Ui.inkSoft, fontSize = 12.5.sp)
+
+                    SettingsPage.SCREEN -> {
+                        Group("Touch mode") {
+                            val context = LocalContext.current
+                            TouchMode.entries.forEachIndexed { i, mode ->
+                                if (i > 0) RowDivider()
+                                ChoiceRow(mode.icon, TouchInput.mode == mode, { TouchInput.set(context, mode) }) {
+                                    Text(mode.label, color = Ui.ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                    Text(mode.detail, color = Ui.inkSoft, fontSize = 12.5.sp, lineHeight = 17.sp)
+                                }
+                            }
+                        }
+                        Group("Screen") {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Label(Icons.Default.AspectRatio, "Size on the phone")
+                                Segmented(DesktopSize.entries, desktopSize, { it.label }, onDesktopSize)
+                                Text(
+                                    desktopSize.detail + ". A monitor always gets a full-size desktop.",
+                                    color = Ui.inkSoft,
+                                    fontSize = 12.5.sp,
+                                )
+                            }
+                            RowDivider()
+                            SettingRow(
+                                Icons.Default.Fullscreen,
+                                "Full screen",
+                                "Hide the status and navigation bars on the desktop. Swipe from an edge to see them.",
+                            ) { AccentSwitch(fullScreen, onFullScreen) }
+                        }
                     }
-                    RowDivider()
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Label(Icons.Default.AspectRatio, "Size on the phone")
-                        Segmented(DesktopSize.entries, desktopSize, { it.label }, onDesktopSize)
-                        Text(
-                            desktopSize.detail + ". A monitor always gets a full-size desktop.",
-                            color = Ui.inkSoft,
-                            fontSize = 12.5.sp,
+
+                    SettingsPage.PERFORMANCE -> {
+                        if (childProcessesLimited != null && needsCare) {
+                            KeepRunning(childProcessesLimited, canTurnOffChildLimits, batteryRestricted, onOpenDeveloperOptions, onAskBattery)
+                        }
+                        Group("Performance") {
+                            Text(
+                                "Pick the one for your phone. You can switch any time; it changes at once.",
+                                color = Ui.inkSoft,
+                                fontSize = 12.5.sp,
+                                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp),
+                            )
+                            Performance.entries.forEachIndexed { i, level ->
+                                if (i > 0) RowDivider()
+                                PerformanceRow(level, level == performance, level == recommendedPerformance, memoryGb) { onPerformance(level) }
+                            }
+                        }
+                        if (childProcessesLimited != null && !needsCare) {
+                            KeepRunning(childProcessesLimited, canTurnOffChildLimits, batteryRestricted, onOpenDeveloperOptions, onAskBattery)
+                        }
+                    }
+
+                    SettingsPage.PHONE -> GlassCard(padding = 0.dp) {
+                        PhoneNotificationsRow()
+                        RowDivider()
+                        SettingRow(
+                            Icons.Default.Home,
+                            "Use Trenchcoat as the home screen",
+                            "Home opens your phone apps and Linux apps in one place, with the Linux desktop a tap away.",
+                            tint = Color(0xFF8B5CF6),
+                        ) { AccentSwitch(isHomeApp, onHomeApp) }
+                        RowDivider()
+                        SettingRow(
+                            Icons.Default.Folder,
+                            "Phone folders",
+                            if (storageAllowed) "Downloads, Documents and Pictures are in the Linux home folder, shared with your phone's apps."
+                            else "Let Linux apps open and save files in Downloads, Documents and Pictures.",
+                            tint = Color(0xFFF59E0B),
+                        ) {
+                            if (storageAllowed) Done() else GlassButton("Allow", onAllowStorage)
+                        }
+                    }
+
+                    SettingsPage.LINUX -> GlassCard(padding = 0.dp) {
+                        SettingRow(
+                            Icons.Default.AutoAwesome,
+                            "Apps, look and app stores",
+                            "Go through setup again: what it is for, apps, developer tools, Flathub.",
+                            tint = Color(0xFFEC4899),
+                        ) { GlassButton("Set up", onSetUpAgain) }
+                        RowDivider()
+                        SettingRow(
+                            Icons.Default.Public,
+                            "Firefox",
+                            browserNote ?: when (browserInstalled) {
+                                true -> "Installed, and the desktop's default browser."
+                                false -> "Not installed."
+                                null -> "Checking…"
+                            },
+                            tint = Color(0xFFF97316),
+                        ) {
+                            when {
+                                browserBusy -> Busy()
+                                browserInstalled == false -> GlassButton("Install", onInstallBrowser)
+                                browserInstalled == true -> Done()
+                            }
+                        }
+                    }
+
+                    SettingsPage.SNAPSHOTS -> GlassCard(padding = 0.dp) {
+                        SettingRow(
+                            Icons.Default.Save,
+                            "Snapshots",
+                            snapshotNote
+                                ?: "Your whole Linux - apps, files, settings - as one file, saved wherever you choose. Save one before big changes.",
+                            tint = Color(0xFF10B981),
                         )
+                        Row(
+                            Modifier.padding(start = 66.dp, end = 14.dp, bottom = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (snapshotBusy) {
+                                Busy()
+                            } else {
+                                GlassButton("Save snapshot", onBackup)
+                                GlassButton("Restore", onRestore, primary = false)
+                            }
+                        }
+                        RowDivider()
+                        SettingRow(
+                            Icons.Default.Schedule,
+                            "A snapshot every week",
+                            weeklyFolder?.let { "Into $it; the last two are kept." }
+                                ?: "Saved by itself, into a folder you choose.",
+                            tint = Color(0xFF10B981),
+                        ) { AccentSwitch(weeklyFolder != null, onWeekly) }
                     }
-                    RowDivider()
-                    SettingRow(
-                        Icons.Default.Fullscreen,
-                        "Full screen",
-                        "Hide the status and navigation bars on the desktop. Swipe from an edge to see them.",
-                    ) { AccentSwitch(fullScreen, onFullScreen) }
-                }
-            }
 
-            Group("Performance") {
-                Text(
-                    "Pick the one for your phone. You can switch any time; it changes at once.",
-                    color = Ui.inkSoft,
-                    fontSize = 12.5.sp,
-                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp),
-                )
-                Performance.entries.forEachIndexed { i, level ->
-                    if (i > 0) RowDivider()
-                    PerformanceRow(level, level == performance, level == recommendedPerformance, memoryGb) { onPerformance(level) }
-                }
-            }
-
-            Group("With your phone") {
-                PhoneNotificationsRow()
-                RowDivider()
-                SettingRow(
-                    Icons.Default.Home,
-                    "Use Trenchcoat as the home screen",
-                    "Home opens your phone apps and Linux apps in one place, with the Linux desktop a tap away.",
-                    tint = Color(0xFF8B5CF6),
-                ) { AccentSwitch(isHomeApp, onHomeApp) }
-                RowDivider()
-                SettingRow(
-                    Icons.Default.Folder,
-                    "Phone folders",
-                    if (storageAllowed) "Downloads, Documents and Pictures are in the Linux home folder, shared with your phone's apps."
-                    else "Let Linux apps open and save files in Downloads, Documents and Pictures.",
-                    tint = Color(0xFFF59E0B),
-                ) {
-                    if (storageAllowed) Done() else GlassButton("Allow", onAllowStorage)
-                }
-            }
-
-            Group("Linux") {
-                SettingRow(
-                    Icons.Default.AutoAwesome,
-                    "Apps, look and app stores",
-                    "Go through setup again: what it is for, apps, developer tools, Flathub.",
-                    tint = Color(0xFFEC4899),
-                ) { GlassButton("Set up", onSetUpAgain) }
-                RowDivider()
-                SettingRow(
-                    Icons.Default.Public,
-                    "Firefox",
-                    browserNote ?: when (browserInstalled) {
-                        true -> "Installed, and the desktop's default browser."
-                        false -> "Not installed."
-                        null -> "Checking…"
-                    },
-                    tint = Color(0xFFF97316),
-                ) {
-                    when {
-                        browserBusy -> Busy()
-                        browserInstalled == false -> GlassButton("Install", onInstallBrowser)
-                        browserInstalled == true -> Done()
+                    SettingsPage.ABOUT -> {
+                        AppUpdateCard()
+                        GlassCard(padding = 0.dp) {
+                            AboutLine("Trenchcoat", versionName)
+                            RowDivider()
+                            CheckForUpdatesRow()
+                        }
+                        Group("Linux") {
+                            AboutLine("System", ubuntuVersion.ifBlank { "Ubuntu" })
+                            AboutLine("Desktop", "XFCE on Xvnc")
+                            systemInfo.forEach { (label, value) -> AboutLine(label, value) }
+                        }
                     }
                 }
-                RowDivider()
-                SettingRow(
-                    Icons.Default.Save,
-                    "Snapshots",
-                    snapshotNote
-                        ?: "Your whole Linux - apps, files, settings - as one file, saved wherever you choose. Save one before big changes.",
-                    tint = Color(0xFF10B981),
-                )
-                Row(
-                    Modifier.padding(start = 66.dp, end = 14.dp, bottom = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (snapshotBusy) {
-                        Busy()
-                    } else {
-                        GlassButton("Save snapshot", onBackup)
-                        GlassButton("Restore", onRestore, primary = false)
-                    }
-                }
-                RowDivider()
-                SettingRow(
-                    Icons.Default.Schedule,
-                    "A snapshot every week",
-                    weeklyFolder?.let { "Into $it; the last two are kept." }
-                        ?: "Saved by itself, into a folder you choose.",
-                    tint = Color(0xFF10B981),
-                ) { AccentSwitch(weeklyFolder != null, onWeekly) }
-            }
-
-            if (childProcessesLimited != null && !needsCare) {
-                KeepRunning(childProcessesLimited, canTurnOffChildLimits, batteryRestricted, onOpenDeveloperOptions, onAskBattery)
-            }
-
-            Group("About") {
-                AboutLine("Trenchcoat", versionName)
-                RowDivider()
-                CheckForUpdatesRow()
-                RowDivider()
-                AboutLine("Linux", ubuntuVersion.ifBlank { "Ubuntu" })
-                RowDivider()
-                AboutLine("Desktop", "XFCE on Xvnc")
             }
         }
+    }
+}
+
+/** The pages of Settings, as its first screen lists them. */
+enum class SettingsPage(val title: String, val icon: ImageVector, val tint: Color) {
+    LOOK("Appearance", Icons.Default.Palette, Color(0xFFEC4899)),
+    SCREEN("Touch and screen", Icons.Default.TouchApp, Color(0xFF3B82F6)),
+    PERFORMANCE("Performance", Icons.Default.Bolt, Color(0xFFF59E0B)),
+    PHONE("Your phone", Icons.Default.PhoneAndroid, Color(0xFF8B5CF6)),
+    LINUX("Linux and apps", Icons.Default.Widgets, Color(0xFFF97316)),
+    SNAPSHOTS("Snapshots", Icons.Default.Save, Color(0xFF10B981)),
+    ABOUT("About and updates", Icons.Default.Info, Color(0xFF64748B)),
+}
+
+private val TouchMode.icon: ImageVector
+    get() = when (this) {
+        TouchMode.TOUCH -> Icons.Default.TouchApp
+        TouchMode.TRACKPAD -> Icons.Default.Mouse
+        TouchMode.STYLUS -> Icons.Default.Draw
+    }
+
+@Composable
+private fun Chevron() {
+    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Ui.inkFaint, modifier = Modifier.size(22.dp))
+}
+
+/** Android can still stop Linux: a tap goes to where that is turned off. */
+@Composable
+private fun CareCard(onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(Ui.cardShape)
+            .background(Ui.warn.copy(alpha = 0.14f))
+            .border(1.dp, Ui.warn.copy(alpha = 0.45f), Ui.cardShape)
+            .clickable(onClick = onClick)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Default.Warning, contentDescription = null, tint = Ui.warn, modifier = Modifier.size(24.dp))
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Android may close Linux", color = Ui.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text("See what to change so it keeps running.", color = Ui.inkSoft, fontSize = 12.5.sp)
+        }
+        Chevron()
     }
 }
 
@@ -484,6 +619,26 @@ private fun PerformanceRow(level: Performance, selected: Boolean, recommended: B
         Performance.BALANCED -> Icons.Default.Tune
         Performance.FAST -> Icons.Default.Bolt
     }
+    ChoiceRow(icon, selected, onClick) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(level.label, color = Ui.ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(" · " + level.phones, color = Ui.inkSoft, fontSize = 13.sp)
+        }
+        if (recommended) {
+            Text(
+                "Recommended for this phone ($memoryGb GB)",
+                color = Ui.good,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        Text(level.detail, color = Ui.inkSoft, fontSize = 12.5.sp, lineHeight = 17.sp)
+    }
+}
+
+/** One of several to pick from: an icon, what it is, and a tick on the chosen one. */
+@Composable
+private fun ChoiceRow(icon: ImageVector, selected: Boolean, onClick: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -494,21 +649,7 @@ private fun PerformanceRow(level: Performance, selected: Boolean, recommended: B
     ) {
         IconBadge(icon, if (selected) Ui.accent else Color(0xFF64748B))
         Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(level.label, color = Ui.ink, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Text(" · " + level.phones, color = Ui.inkSoft, fontSize = 13.sp)
-            }
-            if (recommended) {
-                Text(
-                    "Recommended for this phone ($memoryGb GB)",
-                    color = Ui.good,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            Text(level.detail, color = Ui.inkSoft, fontSize = 12.5.sp, lineHeight = 17.sp)
-        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp), content = content)
         Spacer(Modifier.width(10.dp))
         Box(
             Modifier

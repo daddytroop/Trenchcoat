@@ -176,7 +176,7 @@ home (including the phone's folders), and Flathub apps not yet installed,
 which open in Software.
 
 ## Following the phone
-With **Match my phone** on (Settings → Look, on by default), Linux's light or
+With **Match my phone** on (Settings → Appearance, on by default), Linux's light or
 dark mode and accent follow Android's. The accent is the Yaru colour nearest
 the wallpaper colour Android 12 and newer pick (`PhoneLook.kt`). The time
 zone has always been the phone's. The language is the phone's from the next
@@ -286,7 +286,7 @@ Other controls:
   notification appears on the desktop.
 
 ## Phone notifications on the desktop
-With access allowed (Settings → Phone notifications), new phone
+With access allowed (Settings → Your phone), new phone
 notifications (not ongoing ones such as music or downloads) also pop up on
 the Linux desktop and wait in the bell. This only happens while the desktop
 is on screen, on the phone or a monitor. `PhoneNotifications.kt` leaves them
@@ -387,8 +387,7 @@ microphone. The notification's **Keep awake** holds a partial wake lock, so
 long jobs go on with the screen off. **Stop Linux** ends the app, and every
 Linux process with it.
 
-Two Android settings still apply (`BackgroundLimits.kt`); Settings → **Keep
-Linux running** shows both and links to them, and the app points there once,
+Two Android settings still apply (`BackgroundLimits.kt`); Settings → **Performance** shows both and links to them, and the app points there once,
 the first time the desktop is up:
 - **Child process restrictions.** Since Android 12, Android kills an app's
   extra processes when there are more than 32 or when they use the processor
@@ -400,7 +399,7 @@ the first time the desktop is up:
 - **Battery optimisation**, which the app asks to be left out of.
 
 ## Home screen
-For people whose phone is their only computer, **Settings → Home screen** (and
+For people whose phone is their only computer, **Settings → Your phone** (and
 the last step of setup) makes Trenchcoat the phone's home app. Home then opens
 the app grid: every phone app first (long-press for the app's Android page,
 to uninstall it), then the Linux apps, with the Linux desktop behind the
@@ -530,13 +529,27 @@ of every step's log to mail or chat as text.
 
 ## The app around the desktop
 The desktop fills the screen; the status and navigation bars hide until
-swiped in. A small floating button at the right edge (drag it up or down)
-opens a side menu with everything that is the app's rather than Linux's: the
-app grid, Firefox, Terminal, Files, Software, the keyboard, the
-gamepad, docking, reconnecting and **Settings**. Settings has the desktop
-size (Compact, Standard - the default, sized for a 6-inch phone - and
-Large; the desktop resizes as soon as it is changed), full screen on or off,
-the browser, and version details.
+swiped in. A small floating button at the edge (drag it up, down or to the
+other side; it stays where it is put) opens a panel with everything that is
+the app's rather than Linux's:
+
+- **Open windows**, each with its own icon and title. Tap one to switch to
+  it, tap its cross to close it, or **Show desktop** to put them all away.
+  `linx-windows.py` keeps the list (`/tmp/linx-windows.json`) and passes the
+  request on to the window manager.
+- **Apps**: all apps, Firefox, Files, Terminal and Software.
+- **Touch mode**, switched with one tap.
+- **Controls**: the keyboard, quick settings, gamepad, screenshot, lock,
+  reconnecting, and the monitor when there is one.
+- **Settings** and **Power**, always at the top.
+
+**Settings** is a list of pages, each saying how it is set now: Appearance,
+Touch and screen, Performance, Your phone, Linux and apps, Snapshots, and
+About and updates. Anything that needs attention shows above them.
+
+The app grid starts with the open windows and the apps opened last. As the
+phone's home screen it shows the time and date, a card for the Linux
+desktop, and All, Phone or Linux to choose which apps are listed.
 
 ## Linux Display — running real X11 apps
 This is the piece that turns the container into a usable desktop.
@@ -649,7 +662,7 @@ the middle and a dock at the bottom). The change applies at once.
 
 ## Touch modes
 
-The menu's **Touch mode** (under Controls) chooses how a finger works the
+**Touch mode**, in the menu and in Settings → Touch and screen, chooses how a finger works the
 mouse. **Touch**: tap where you want to click, hold to right-click.
 **Trackpad**: slide to move the pointer, tap to click where it points,
 two-finger tap to right-click, double-tap and slide to drag. **Stylus**: a
@@ -666,7 +679,7 @@ animations on.
 ## Updating Trenchcoat
 
 The app checks GitHub for a new release and shows a notification when one is
-out. Settings → About → **Check** looks straight away, and **Update**
+out. Settings → About and updates → **Check** looks straight away, and **Update**
 downloads the APK and installs it over the current one, keeping Linux and
 everything in it.
 

@@ -14,6 +14,7 @@ window is maximized, the way phone apps fill the screen. On a monitor
 It talks to X through ctypes, so it needs nothing beyond Python and libX11,
 and it waits for X events rather than polling.
 """
+import collections
 import ctypes
 import json
 import os
@@ -25,7 +26,9 @@ import socket
 import subprocess
 import threading
 import time
+import struct
 import sys
+import zlib
 
 SCALE_FILE = "/tmp/linx-ui-scale"
 
@@ -119,6 +122,14 @@ if not display:
     sys.exit("linx-windows: cannot open the display")
 root = x11.XDefaultRootWindow(display)
 
+# A window can be gone by the time it is asked about; Xlib's own handler
+# ends the program on that, and the launcher with it.
+ERROR_HANDLER = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+ignore_errors = ERROR_HANDLER(lambda _display, _event: 0)
+x11.XSetErrorHandler.argtypes = [ERROR_HANDLER]
+x11.XSetErrorHandler.restype = ctypes.c_void_p
+x11.XSetErrorHandler(ignore_errors)
+
 
 def atom(name):
     return x11.XInternAtom(display, name.encode(), 0)
@@ -133,14 +144,14 @@ MAXIMIZED_VERT = atom("_NET_WM_STATE_MAXIMIZED_VERT")
 MAXIMIZED_HORZ = atom("_NET_WM_STATE_MAXIMIZED_HORZ")
 
 
-def property_values(window, prop, kind):
+def property_values(window, prop, kind, longest=1024):
     actual = Atom()
     fmt = ctypes.c_int()
     count = ctypes.c_ulong()
     after = ctypes.c_ulong()
     data = ctypes.c_void_p()
     status = x11.XGetWindowProperty(
-        display, window, prop, 0, 1024, 0, kind,
+        display, window, prop, 0, longest, 0, kind,
         ctypes.byref(actual), ctypes.byref(fmt), ctypes.byref(count),
         ctypes.byref(after), ctypes.byref(data),
     )
@@ -195,23 +206,27 @@ def fit_minimum(window):
     x11.XResizeWindow(display, window, width, height)
 
 
-def maximize(window):
-    fit_minimum(window)
-    # The EWMH way: ask the window manager, which keeps the panel visible.
+def ask_manager(window, message, *data):
+    """The EWMH way: ask the window manager to do something to a window."""
     event = ClientMessageEvent()
     event.type = CLIENT_MESSAGE
     event.window = window
-    event.message_type = WM_STATE
+    event.message_type = message
     event.format = 32
-    event.data[0] = 1  # _NET_WM_STATE_ADD
-    event.data[1] = MAXIMIZED_VERT
-    event.data[2] = MAXIMIZED_HORZ
-    event.data[3] = 1  # from an application
+    for i, value in enumerate(data):
+        event.data[i] = value
     x11.XSendEvent(
         display, root, 0, SUBSTRUCTURE_REDIRECT_MASK | SUBSTRUCTURE_NOTIFY_MASK,
         ctypes.byref(event),
     )
     x11.XFlush(display)
+
+
+def maximize(window):
+    fit_minimum(window)
+    # _NET_WM_STATE_ADD, both ways, from an application. The window manager
+    # keeps the panel visible.
+    ask_manager(window, WM_STATE, 1, MAXIMIZED_VERT, MAXIMIZED_HORZ, 1)
 
 
 def on_phone():
@@ -242,26 +257,43 @@ NEW_WINDOW_FILE = "/tmp/linx-new-window"
 ACTIVE_APP_FILE = "/tmp/linx-active-app"
 ACTIVE_WINDOW = atom("_NET_ACTIVE_WINDOW")
 WM_CLASS = atom("WM_CLASS")
-XA_STRING = 31
+
+# The open windows, for the app's menu: it lists them, brings one to the
+# front and closes them. Written when they change, and when the app asks
+# (a title changes without a word otherwise).
+WINDOWS_FILE = "/tmp/linx-windows.json"
+ICONS_DIR = "/tmp/linx-icons"
+NET_WM_NAME = atom("_NET_WM_NAME")
+WM_NAME = atom("WM_NAME")
+NET_WM_ICON = atom("_NET_WM_ICON")
+CLOSE_WINDOW = atom("_NET_CLOSE_WINDOW")
+SHOWING_DESKTOP = atom("_NET_SHOWING_DESKTOP")
+SKIP_TASKBAR = atom("_NET_WM_STATE_SKIP_TASKBAR")
+XA_CARDINAL = 6
 
 
-def window_class(window):
-    """The class half of WM_CLASS ("instance\\0Class\\0"), or ""."""
+def property_bytes(window, prop):
+    """An 8-bit property (a name), or b""."""
     actual = Atom()
     fmt = ctypes.c_int()
     count = ctypes.c_ulong()
     after = ctypes.c_ulong()
     data = ctypes.c_void_p()
     status = x11.XGetWindowProperty(
-        display, window, WM_CLASS, 0, 256, 0, XA_STRING,
+        display, window, prop, 0, 256, 0, 0,  # AnyPropertyType
         ctypes.byref(actual), ctypes.byref(fmt), ctypes.byref(count),
         ctypes.byref(after), ctypes.byref(data),
     )
     if status != 0 or not data.value:
-        return ""
-    raw = ctypes.string_at(data, count.value)
+        return b""
+    raw = ctypes.string_at(data, count.value) if fmt.value == 8 else b""
     x11.XFree(data)
-    parts = raw.split(b"\0")
+    return raw
+
+
+def window_class(window):
+    """The class half of WM_CLASS ("instance\\0Class\\0"), or ""."""
+    parts = property_bytes(window, WM_CLASS).split(b"\0")
     name = parts[1] if len(parts) > 1 and parts[1] else parts[0]
     return name.decode("utf-8", "replace")
 
@@ -275,6 +307,111 @@ def active_changed():
         os.replace(ACTIVE_APP_FILE + ".tmp", ACTIVE_APP_FILE)
     except OSError:
         pass
+
+
+def png(width, height, pixels):
+    """A PNG of 32-bit ARGB pixels."""
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)
+        for p in pixels[y * width:(y + 1) * width]:
+            rows += bytes(((p >> 16) & 255, (p >> 8) & 255, p & 255, (p >> 24) & 255))
+
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b""))
+
+
+def best_icon(values):
+    """Of a window's icons (width, height, pixels, again and again): the
+    smallest that is sharp on a phone, or else the largest there is."""
+    icons = []
+    at = 0
+    while at + 2 < len(values):
+        width, height = values[at], values[at + 1]
+        size = width * height
+        if not 0 < width <= 512 or not 0 < height <= 512 or at + 2 + size > len(values):
+            break
+        icons.append((width, height, at + 2))
+        at += 2 + size
+    if not icons:
+        return None
+    sharp = [i for i in icons if i[0] >= 96]
+    width, height, at = min(sharp) if sharp else max(icons)
+    return width, height, values[at:at + width * height]
+
+
+icon_files = {}  # window -> its icon's file name, "" when it has none
+
+
+def icon_file(window):
+    if icon_files.get(window):
+        return icon_files[window]
+    name = ""
+    try:
+        icon = best_icon(property_values(window, NET_WM_ICON, XA_CARDINAL, 1 << 19))
+        if icon:
+            data = png(*icon)
+            name = "%08x.png" % (zlib.crc32(data) & 0xFFFFFFFF)
+            path = os.path.join(ICONS_DIR, name)
+            if not os.path.exists(path):
+                os.makedirs(ICONS_DIR, exist_ok=True)
+                with open(path + ".tmp", "wb") as f:
+                    f.write(data)
+                os.replace(path + ".tmp", path)
+    except (OSError, ValueError):
+        name = ""
+    icon_files[window] = name
+    return name
+
+
+def write_windows():
+    active = (property_values(root, ACTIVE_WINDOW, XA_WINDOW) or [0])[0]
+    listed = []
+    present = clients()
+    for w in present:
+        if not is_app_window(w) or SKIP_TASKBAR in property_values(w, WM_STATE, XA_ATOM):
+            continue
+        app = window_class(w)
+        title = (property_bytes(w, NET_WM_NAME) or property_bytes(w, WM_NAME)).decode("utf-8", "replace")
+        if not app and not title:
+            continue
+        listed.append({"id": w, "app": app, "title": title, "icon": icon_file(w), "active": w == active})
+    for w in [w for w in icon_files if w not in present]:
+        del icon_files[w]
+    try:
+        with open(WINDOWS_FILE + ".tmp", "w") as f:
+            json.dump(listed, f)
+        os.replace(WINDOWS_FILE + ".tmp", WINDOWS_FILE)
+    except OSError:
+        pass
+
+
+# What the app asks of the windows arrives on the launcher's thread; X is
+# spoken to from the main one only, which this pipe wakes.
+asked = collections.deque()
+wake_read, wake_write = os.pipe()
+
+
+def do_asked():
+    os.read(wake_read, 4096)
+    while asked:
+        action, window = asked.popleft()
+        # 2: from the user, by way of a pager, so it is not refused as an
+        # application pushing itself forward.
+        if action == "desktop":
+            ask_manager(root, SHOWING_DESKTOP, 1)
+        elif window in clients():
+            if action == "focus":
+                ask_manager(window, ACTIVE_WINDOW, 2, 0, 0)
+            elif action == "close":
+                ask_manager(window, CLOSE_WINDOW, 0, 2)
+    write_windows()
+
+
 CURSOR_EVENT = -1
 try:
     xfixes = ctypes.cdll.LoadLibrary("libXfixes.so.3")
@@ -316,7 +453,9 @@ AGAIN_AFTER = (0.8, 2.5)
 # one process, not two (Android counts them: see linx-panel.sh), and comes
 # up in the session's environment. The app's socket is the one linx-phone
 # talks to; this end says it is the launcher and then reads a request a
-# line: {"argv": [...], "env": {...}, "name": "Krita"}.
+# line: {"argv": [...], "env": {...}, "name": "Krita"}, or for the open
+# windows {"window": "focus", "id": 123} ("close"; "list" and "desktop",
+# which shows the desktop, take no id).
 #
 # Each program's output is kept in /tmp/linx-run/NAME.log. One that stops
 # with an error before any window has appeared used to look like a tap that
@@ -412,6 +551,10 @@ def launcher():
                     continue
                 # Taken: the app starts it itself when this does not come.
                 sock.sendall(b"ok\n")
+                if "window" in request:
+                    asked.append((request["window"], request.get("id")))
+                    os.write(wake_write, b"x")
+                    continue
                 threading.Thread(target=run_app, args=(request,), daemon=True).start()
         except OSError:
             pass
@@ -422,6 +565,7 @@ threading.Thread(target=launcher, daemon=True).start()
 
 known = set(clients())
 x11.XSelectInput(display, root, PROPERTY_CHANGE_MASK)
+write_windows()
 event = Event()
 fd = x11.XConnectionNumber(display)
 pending = []  # (when, window)
@@ -434,7 +578,9 @@ while True:
             maximize(w)
     if not x11.XPending(display):
         timeout = min((when for when, _ in pending), default=now + 3600) - now
-        select.select([fd], [], [], max(timeout, 0))
+        ready = select.select([fd, wake_read], [], [], max(timeout, 0))[0]
+        if wake_read in ready:
+            do_asked()
         continue
     x11.XNextEvent(display, ctypes.byref(event))
     if event.type == CURSOR_EVENT:
@@ -442,6 +588,7 @@ while True:
         continue
     if event.type == PROPERTY_NOTIFY and event.property.atom == ACTIVE_WINDOW:
         active_changed()
+        write_windows()
         continue
     if event.type != PROPERTY_NOTIFY or event.property.atom != CLIENT_LIST:
         continue
@@ -456,6 +603,7 @@ while True:
                 f.write(str(len(current)))
         except OSError:
             pass
+    write_windows()
     if on_phone():
         for w in new:
             if is_app_window(w):
