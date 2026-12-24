@@ -44,6 +44,9 @@ object ProotInstaller {
         val tag = abiTag()
         return try {
             paths.binDir.mkdirs()
+            val versionFile = File(paths.binDir, ".proot-app-version")
+            val currentVersion = "${com.trooplabs.trenchcoat.BuildConfig.VERSION_CODE}:$tag"
+            val needsRefresh = !versionFile.isFile || versionFile.readText().trim() != currentVersion
             for ((assetName, targetName) in payloadFiles) {
                 val assetPath = "proot/$tag/$assetName"
                 val target = File(paths.binDir, targetName)
@@ -51,11 +54,18 @@ object ProotInstaller {
                 // loader32 only exists for the 64-bit ABIs.
                 if (assetName == "loader32" && !hasAsset(context, assetPath)) continue
 
-                if (!target.exists() || target.length() == 0L) {
+                if (needsRefresh || !target.exists() || target.length() == 0L) {
+                    val tmp = File(paths.binDir, ".$targetName.new")
                     context.assets.open(assetPath).use { input ->
-                        FileOutputStream(target).use { output ->
+                        FileOutputStream(tmp).use { output ->
                             input.copyTo(output, 64 * 1024)
                         }
+                    }
+                    val mode = if (targetName in executables) 0x1ED else 0x1A4
+                    setMode(tmp, mode)
+                    if (!tmp.renameTo(target)) {
+                        target.delete()
+                        tmp.renameTo(target)
                     }
                 }
 
@@ -67,6 +77,7 @@ object ProotInstaller {
                 setMode(target, mode)
                 Log.i(TAG, "installed $targetName (${target.length()} bytes, mode ${mode.toString(8)})")
             }
+            versionFile.writeText(currentVersion)
 
             if (!paths.proot.canExecute()) {
                 val msg = "proot is not executable after install"
@@ -122,9 +133,9 @@ object ProotInstaller {
         try {
             android.system.Os.chmod(file.absolutePath, mode)
         } catch (_: Exception) {
-            file.setReadable(true, false)
-            file.setWritable(true, false)
-            if (mode and 0x49 == 0x49) file.setExecutable(true, false)
+            file.setReadable(true, true)
+            file.setWritable(true, true)
+            if (mode and 0x49 == 0x49) file.setExecutable(true, true)
         }
     }
 

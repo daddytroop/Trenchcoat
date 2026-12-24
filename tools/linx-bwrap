@@ -281,6 +281,7 @@ while [ $# -gt 0 ]; do
       --sandbox-expose-path | --sandbox-expose-path-ro | --app-path | --usr-path)
       [ "$1" = --directory ] && dir="$2"
       [ "$1" = --env ] && export "$2"
+      [ "$1" = --unset-env ] && unset "$2"
       shift ;;
     --) shift; break ;;
     --*) ;;

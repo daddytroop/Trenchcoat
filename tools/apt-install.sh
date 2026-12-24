@@ -88,7 +88,7 @@ case "${1:-}" in
   --status)
     shift
     for p in "$@"; do
-      if dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q "install ok installed"; then
+      if dpkg-query -W -f='${Status}' -- "$p" 2>/dev/null | grep -q "install ok installed"; then
         echo "$p installed"
       else
         echo "$p missing"
@@ -101,14 +101,14 @@ case "${1:-}" in
     # Applications only: packages that come with a menu entry are the ones
     # a desktop store is about. apt-cache cannot tell, so match on names
     # and descriptions and let the store show the best few.
-    apt-cache search --names-only "$*" 2>/dev/null | head -40 | sed 's/ - /|/'
+    apt-cache search --names-only -- "$*" 2>/dev/null | head -40 | sed 's/ - /|/'
     ;;
   --remove)
     shift
     [ $# -gt 0 ] || { echo "APT_FAILED nothing to remove"; exit 2; }
     # What only these needed goes too (--autoremove); settings in the home
     # folder stay.
-    if apt-get remove -y -q --autoremove "$@" 9>&-; then
+    if apt-get remove -y -q --autoremove -- "$@" 9>&-; then
       echo "APT_DONE"
     else
       echo "APT_FAILED"
@@ -132,7 +132,7 @@ case "${1:-}" in
       STATUS_OPT=(-o APT::Status-Fd=3)
       exec 3>>"$LINX_APT_STATUS"
     fi
-    if apt-get install -y -q --no-install-recommends "${STATUS_OPT[@]}" "$@" 9>&-; then
+    if apt-get install -y -q --no-install-recommends "${STATUS_OPT[@]}" -- "$@" 9>&-; then
       # New menu entries get the same clean-up as the image's: apt does
       # it after every install, the terminal's too (apt.conf.d/99linx-tidy).
       [ -f /etc/apt/apt.conf.d/99linx-tidy ] ||

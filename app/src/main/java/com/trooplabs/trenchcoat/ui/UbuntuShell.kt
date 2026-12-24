@@ -39,7 +39,6 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DesktopWindows
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SportsEsports
@@ -74,6 +73,8 @@ import com.trooplabs.trenchcoat.linux.LinuxWindow
 import com.trooplabs.trenchcoat.linux.LinuxWindows
 import com.trooplabs.trenchcoat.ui.theme.UbuntuPalette
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -141,16 +142,26 @@ fun UbuntuShell(
         val q = query.trim()
         if (q.length < 2) return@LaunchedEffect
         kotlinx.coroutines.delay(400)
-        fileMatches = try {
-            searchFiles(q)
-        } catch (_: Exception) {
-            emptyList()
-        }
-        storeMatches = try {
-            val installed = apps.map { it.name.lowercase() }.toSet()
-            FlathubApi.search(q, onlyThisPhone = true).filter { it.name.lowercase() !in installed }.take(4)
-        } catch (_: Exception) {
-            emptyList()
+        val installedNames = apps.map { it.name.lowercase() }.toSet()
+        coroutineScope {
+            val filesJob = async {
+                try {
+                    searchFiles(q)
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+            val storeJob = async {
+                try {
+                    FlathubApi.search(q, onlyThisPhone = true)
+                        .filter { it.name.lowercase() !in installedNames }
+                        .take(4)
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+            fileMatches = filesJob.await()
+            storeMatches = storeJob.await()
         }
     }
     val filtered = remember(apps, query) {
@@ -522,9 +533,12 @@ internal fun rememberAppIcon(root: java.io.File?, path: String?): ImageBitmap? {
  * thread. Also used for notifications and home-screen shortcuts.
  */
 fun decodeAppIcon(root: java.io.File, path: String, size: Int = 192): android.graphics.Bitmap? = try {
-    val file = java.io.File(root, path.removePrefix("/"))
-    if (path.endsWith(".svg")) {
-        val svg = com.caverock.androidsvg.SVG.getFromInputStream(file.inputStream())
+    val rootCanonical = root.canonicalFile
+    val file = java.io.File(rootCanonical, path.removePrefix("/")).canonicalFile
+    if (file.path != rootCanonical.path && !file.path.startsWith(rootCanonical.path + java.io.File.separator)) {
+        null
+    } else if (path.endsWith(".svg")) {
+        val svg = file.inputStream().use { com.caverock.androidsvg.SVG.getFromInputStream(it) }
         // Without a viewBox a resized SVG is drawn at its own size in a corner.
         if (svg.documentViewBox == null && svg.documentWidth > 0f && svg.documentHeight > 0f) {
             svg.setDocumentViewBox(0f, 0f, svg.documentWidth, svg.documentHeight)

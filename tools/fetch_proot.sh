@@ -119,22 +119,12 @@ done
 
 echo "=== staging into the app ==="
 for arch in aarch64 arm x86_64; do
-  flavor="${ABI_DIR[$arch]}"
   d="$PROJECT/app/src/main/assets/proot/$arch"
   mkdir -p "$d"
   rm -f "$d"/*
   cp -L "$WORK/payload/$arch"/* "$d/"
   chmod 755 "$d"/* 2>/dev/null || true
   echo "  assets/proot/$arch: $(ls "$d" | tr '\n' ' ')"
-
-  # The shared libraries also go into the APK's native library directory,
-  # where the Android linker always finds them.
-  j="$PROJECT/app/src/main/jniLibs/$flavor"
-  mkdir -p "$j"
-  rm -f "$j"/libtalloc.so* "$j"/libandroid-shmem.so*
-  cp -L "$WORK/payload/$arch/libtalloc.so" "$j/libtalloc.so"
-  cp -L "$WORK/payload/$arch/libandroid-shmem.so" "$j/libandroid-shmem.so"
-  echo "  jniLibs/$flavor: $(ls "$j" | tr '\n' ' ')"
 done
 
 echo "PROOT_PAYLOAD_OK"

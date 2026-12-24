@@ -1,9 +1,29 @@
 package com.trooplabs.trenchcoat.display
 
 import java.io.BufferedInputStream
+import java.io.Closeable
 import java.io.DataInputStream
+import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.net.Socket
+
+/** Pluggable stream transport (TCP socket or app-private Unix domain socket). */
+interface VncTransport : Closeable {
+    val inputStream: InputStream
+    val outputStream: OutputStream
+    val isConnected: Boolean
+    fun setSoTimeout(timeoutMs: Int)
+}
+
+class TcpVncTransport(private val host: String, private val port: Int) : VncTransport {
+    private val socket = Socket(host, port).apply { tcpNoDelay = true }
+    override val inputStream: InputStream get() = socket.getInputStream()
+    override val outputStream: OutputStream get() = socket.getOutputStream()
+    override val isConnected: Boolean get() = socket.isConnected && !socket.isClosed
+    override fun setSoTimeout(timeoutMs: Int) { socket.soTimeout = timeoutMs }
+    override fun close() { socket.close() }
+}
 
 /**
  * A minimal RFB (VNC) client.
@@ -32,6 +52,8 @@ class VncClient(
     private val port: Int = 5901,
     /** Debugging aid: every byte the server sends is also written here. */
     private val capture: java.io.OutputStream? = null,
+    /** Optional custom transport factory (e.g. filesystem Unix socket on Android). */
+    private val transportFactory: (() -> VncTransport)? = null,
 ) {
 
     companion object {
@@ -111,9 +133,12 @@ class VncClient(
         const val MAX_DIMENSION = 4096
     }
 
-    private var socket: Socket? = null
+    @Volatile
+    private var transport: VncTransport? = null
     private var input: DataInputStream? = null
+    @Volatile
     private var output: OutputStream? = null
+    private val writeLock = Any()
 
     /**
      * The server's pixel format, as described by `ServerInit`.
@@ -164,8 +189,10 @@ class VncClient(
         private set
 
     /** Current framebuffer size. */
+    @Volatile
     var width = 0
         private set
+    @Volatile
     var height = 0
         private set
 
@@ -179,6 +206,7 @@ class VncClient(
      * Values are 0xAARRGGBB so they can be handed straight to
      * `Bitmap.setPixels`.
      */
+    @Volatile
     var framebuffer: IntArray = IntArray(0)
         private set
 
@@ -214,70 +242,75 @@ class VncClient(
     /** A rectangle of the framebuffer that changed. */
     data class Rect(val x: Int, val y: Int, val width: Int, val height: Int)
 
-    val isConnected: Boolean get() = socket?.isConnected == true
+    val isConnected: Boolean get() = transport?.isConnected == true
 
     /** Connect and perform the RFB handshake. */
     fun connect() {
-        val s = Socket(host, port)
-        s.tcpNoDelay = true
-        // The handshake gets a generous timeout: the server runs under
-        // proot, where everything is several times slower than native.
-        s.soTimeout = MESSAGE_TIMEOUT_MS
-        socket = s
-        val raw = s.getInputStream().let { if (capture != null) TeeInputStream(it, capture) else it }
-        input = DataInputStream(BufferedInputStream(raw, 64 * 1024))
-        // Every message is written field by field and flushed once, so it
-        // leaves as one packet instead of one per byte.
-        output = java.io.BufferedOutputStream(s.getOutputStream(), 4096)
+        val s = transportFactory?.invoke() ?: TcpVncTransport(host, port)
+        try {
+            // The handshake gets a generous timeout: the server runs under
+            // proot, where everything is several times slower than native.
+            s.setSoTimeout(MESSAGE_TIMEOUT_MS)
+            transport = s
+            val raw = s.inputStream.let { if (capture != null) TeeInputStream(it, capture) else it }
+            input = DataInputStream(BufferedInputStream(raw, 64 * 1024))
+            // Every message is written field by field and flushed once, so it
+            // leaves as one packet instead of one per byte.
+            output = java.io.BufferedOutputStream(s.outputStream, 4096)
 
-        // The protocol version is a fixed 12-byte string with no length prefix.
-        val version = readAsciiLine(12)
-        if (!version.startsWith("RFB ")) {
-            throw IllegalStateException("not an RFB server: $version")
+            // The protocol version is a fixed 12-byte string with no length prefix.
+            val version = readAsciiLine(12)
+            if (!version.startsWith("RFB ")) {
+                throw IllegalStateException("not an RFB server: $version")
+            }
+            writeBytes("RFB 003.008\n")
+
+            // Security handshake
+            val count = input!!.readUnsignedByte()
+            val types = ByteArray(count) { input!!.readUnsignedByte().toByte() }
+            if (types.isEmpty()) throw IllegalStateException("no security types offered")
+            if (!types.contains(1.toByte())) {
+                throw IllegalStateException("server requires authentication: ${types.toList()}")
+            }
+            writeByte(1)
+
+            val result = input!!.readInt()
+            if (result != 0) throw IllegalStateException("security handshake failed: $result")
+
+            // ClientInit: shared session
+            writeByte(1)
+
+            // ServerInit
+            width = input!!.readUnsignedShort().coerceIn(1, MAX_DIMENSION)
+            height = input!!.readUnsignedShort().coerceIn(1, MAX_DIMENSION)
+            pixelFormat = readPixelFormat()
+            val nameLength = input!!.readInt().toLong() and 0xFFFFFFFFL
+            val keep = minOf(nameLength, 4096L).toInt()
+            val name = ByteArray(keep)
+            input!!.readFully(name)
+            if (nameLength > keep) skipFully(nameLength - keep)
+            desktopName = String(name, Charsets.UTF_8)
+
+            framebuffer = IntArray(width * height)
+
+            // Ask for the encodings we can decode, in preference order.
+            setEncodings(
+                listOf(
+                    ENCODING_COPY_RECT, ENCODING_RAW, ENCODING_HEXTILE,
+                    ENCODING_EXTENDED_DESKTOP_SIZE, ENCODING_DESKTOP_SIZE, ENCODING_EXTENDED_CLIPBOARD,
+                ),
+            )
+
+            // Re-send the server's own pixel format. Some servers (notably
+            // libvncserver, which TigerVNC uses) will not start sending frame
+            // updates until the client has sent SetPixelFormat. Because we echo
+            // back exactly what the server announced, the format cannot change
+            // under us - the decoder always uses [pixelFormat].
+            sendPixelFormat(pixelFormat)
+        } catch (e: Exception) {
+            close()
+            throw e
         }
-        writeBytes("RFB 003.008\n")
-
-        // Security handshake
-        val count = input!!.readUnsignedByte()
-        val types = ByteArray(count) { input!!.readUnsignedByte().toByte() }
-        if (types.isEmpty()) throw IllegalStateException("no security types offered")
-        if (!types.contains(1.toByte())) {
-            throw IllegalStateException("server requires authentication: ${types.toList()}")
-        }
-        writeByte(1)
-
-        val result = input!!.readInt()
-        if (result != 0) throw IllegalStateException("security handshake failed: $result")
-
-        // ClientInit: shared session
-        writeByte(1)
-
-        // ServerInit
-        width = input!!.readUnsignedShort().coerceIn(1, MAX_DIMENSION)
-        height = input!!.readUnsignedShort().coerceIn(1, MAX_DIMENSION)
-        pixelFormat = readPixelFormat()
-        val nameLength = input!!.readInt()
-        val name = ByteArray(nameLength.coerceIn(0, 4096)) {
-            input!!.readUnsignedByte().toByte()
-        }
-        desktopName = String(name, Charsets.UTF_8)
-
-        framebuffer = IntArray(width * height)
-
-        // Ask for the encodings we can decode, in preference order.
-        setEncodings(
-            listOf(
-                ENCODING_COPY_RECT, ENCODING_RAW, ENCODING_HEXTILE,
-                ENCODING_EXTENDED_DESKTOP_SIZE, ENCODING_DESKTOP_SIZE, ENCODING_EXTENDED_CLIPBOARD,
-            ),
-        )
-
-        // Re-send the server's own pixel format. Some servers (notably
-        // libvncserver, which TigerVNC uses) will not start sending frame
-        // updates until the client has sent SetPixelFormat. Because we echo
-        // back exactly what the server announced, the format cannot change
-        // under us - the decoder always uses [pixelFormat].
-        sendPixelFormat(pixelFormat)
     }
 
     /**
@@ -288,18 +321,26 @@ class VncClient(
      */
     fun runLoop() {
         val stream = input ?: throw IllegalStateException("not connected")
-        val s = socket ?: throw IllegalStateException("not connected")
+        val s = transport ?: throw IllegalStateException("not connected")
         while (isConnected) {
-            s.soTimeout = READ_TIMEOUT_MS
+            s.setSoTimeout(READ_TIMEOUT_MS)
             val type = try {
                 stream.readUnsignedByte()
             } catch (_: java.net.SocketTimeoutException) {
                 // No traffic for a moment. Use it as a watchdog tick.
                 watchdog()
                 continue
+            } catch (e: IOException) {
+                // LocalSocket timeout surfaces as IOException("Try again") / EAGAIN on some APIs.
+                val msg = e.message.orEmpty()
+                if (msg.contains("Try again", ignoreCase = true) || msg.contains("timed out", ignoreCase = true)) {
+                    watchdog()
+                    continue
+                }
+                throw e
             }
             // The rest of the message follows, but maybe not at once.
-            s.soTimeout = MESSAGE_TIMEOUT_MS
+            s.setSoTimeout(MESSAGE_TIMEOUT_MS)
             when (type) {
                 MSG_FRAMEBUFFER_UPDATE -> {
                     val resized = handleFramebufferUpdate()
@@ -339,6 +380,8 @@ class VncClient(
                         val payload = ByteArray(-length)
                         stream.readFully(payload)
                         handleExtendedClipboard(payload)
+                    } else if (length < 0) {
+                        skipFully(-(length.toLong()))
                     } else if (length in 0..MAX_CLIPBOARD) {
                         val text = ByteArray(length)
                         stream.readFully(text)
@@ -386,8 +429,7 @@ class VncClient(
     }
 
     /** Request a full framebuffer refresh. */
-    @Synchronized
-    fun requestFullUpdate() {
+    fun requestFullUpdate() = synchronized(writeLock) {
         val out = output ?: return
         out.write(3) // FramebufferUpdateRequest
         out.write(0) // incremental = false
@@ -407,8 +449,7 @@ class VncClient(
      * so keeping one outstanding is what keeps the stream alive. A server
      * that has nothing to send simply waits.
      */
-    @Synchronized
-    fun requestIncrementalUpdate() {
+    fun requestIncrementalUpdate() = synchronized(writeLock) {
         lastFrameRequestAt = (System.nanoTime() / 1_000_000)
         val out = output ?: return
         out.write(3) // FramebufferUpdateRequest
@@ -508,8 +549,7 @@ class VncClient(
      * Returns false when the server cannot resize. Otherwise the answer
      * arrives later, as an update that carries the new size.
      */
-    @Synchronized
-    fun requestDesktopSize(w: Int, h: Int): Boolean {
+    fun requestDesktopSize(w: Int, h: Int): Boolean = synchronized(writeLock) {
         val out = output ?: return false
         if (!canResize) return false
         out.write(MSG_SET_DESKTOP_SIZE)
@@ -525,16 +565,22 @@ class VncClient(
         writeShort(h)
         writeInt(screenFlags)
         out.flush()
-        return true
+        true
     }
 
     /** Reused for raw rectangles; grows to the largest one seen. */
     private var rawBuffer = ByteArray(0)
+    private var hextileBuffer = ByteArray(0)
 
     /** Read raw pixel data in the server's pixel format. */
     private fun readRawPixels(x: Int, y: Int, w: Int, h: Int) {
         val bpp = pixelFormat.bytesPerPixel
-        val n = w * h * bpp
+        val totalLong = w.toLong() * h.toLong() * bpp.toLong()
+        val maxBytes = MAX_DIMENSION.toLong() * MAX_DIMENSION.toLong() * 4L
+        if (w <= 0 || h <= 0 || totalLong <= 0L || totalLong > maxBytes) {
+            throw IOException("invalid raw rectangle ${w}x$h (bpp=$bpp)")
+        }
+        val n = totalLong.toInt()
         if (rawBuffer.size < n) rawBuffer = ByteArray(n)
         input!!.readFully(rawBuffer, 0, n)
         blit(rawBuffer, x, y, w, h, bpp)
@@ -544,7 +590,9 @@ class VncClient(
     private fun readHextile(x: Int, y: Int, w: Int, h: Int) {
         val stream = input!!
         val bpp = pixelFormat.bytesPerPixel
-        val bytes = ByteArray(16 * 16 * bpp)
+        val tileMax = 16 * 16 * bpp
+        if (hextileBuffer.size < tileMax) hextileBuffer = ByteArray(tileMax)
+        val bytes = hextileBuffer
         var tileY = y
         while (tileY < y + h) {
             val tileHeight = minOf(16, y + h - tileY)
@@ -666,8 +714,7 @@ class VncClient(
     }
 
     /** Send a pointer (mouse / touch) event. */
-    @Synchronized
-    fun sendPointer(x: Int, y: Int, mask: Int) {
+    fun sendPointer(x: Int, y: Int, mask: Int) = synchronized(writeLock) {
         val out = output ?: return
         out.write(MSG_POINTER_EVENT)
         out.write(mask)
@@ -679,28 +726,31 @@ class VncClient(
     /**
      * Send wheel events.
      *
-     * The RFB protocol has no wheel message: a notch is a pointer event
-     * with the button bit of button 4 (wheel up) or button 5 (wheel down)
-     * set in the mask.
+     * RFC 6143 §7.5.5: each wheel notch is a press of button 4 (wheel up) or
+     * button 5 (wheel down) followed by a release (mask = 0).
      */
-    @Synchronized
-    fun sendScroll(x: Int, y: Int, steps: Int) {
+    fun sendScroll(x: Int, y: Int, steps: Int) = synchronized(writeLock) {
         val out = output ?: return
+        val cx = x.coerceIn(0, 65535)
+        val cy = y.coerceIn(0, 65535)
         var remaining = steps
         while (remaining != 0) {
             val mask = if (remaining > 0) BUTTON_WHEEL_UP else BUTTON_WHEEL_DOWN
             out.write(MSG_POINTER_EVENT)
             out.write(mask)
-            writeShort(x.coerceIn(0, 65535))
-            writeShort(y.coerceIn(0, 65535))
-            out.flush()
+            writeShort(cx)
+            writeShort(cy)
+            out.write(MSG_POINTER_EVENT)
+            out.write(0)
+            writeShort(cx)
+            writeShort(cy)
             if (remaining > 0) remaining-- else remaining++
         }
+        out.flush()
     }
 
     /** Send a key event. */
-    @Synchronized
-    fun sendKey(keysym: Int, down: Boolean) {
+    fun sendKey(keysym: Int, down: Boolean) = synchronized(writeLock) {
         val out = output ?: return
         // RFC 6143 7.5.4: type, down-flag, two bytes of padding, keysym.
         // With one padding byte the server reads every key press a byte
@@ -757,8 +807,7 @@ class VncClient(
         null
     }
 
-    @Synchronized
-    private fun sendExtendedClipboard(flags: Int, data: ByteArray) {
+    private fun sendExtendedClipboard(flags: Int, data: ByteArray) = synchronized(writeLock) {
         val out = output ?: return
         out.write(MSG_CLIENT_CUT_TEXT)
         out.write(byteArrayOf(0, 0, 0)) // padding
@@ -775,8 +824,7 @@ class VncClient(
      * (it works outside Android), so text beyond Latin-1 goes through
      * linx-clip.py instead (MainActivity).
      */
-    @Synchronized
-    fun sendClipboard(text: String) {
+    fun sendClipboard(text: String) = synchronized(writeLock) {
         val out = output ?: return
         val bytes = text.replace("\r\n", "\n").toByteArray(Charsets.ISO_8859_1)
         out.write(MSG_CLIENT_CUT_TEXT)
@@ -786,14 +834,14 @@ class VncClient(
         out.flush()
     }
 
-    /** Close the connection. */
-    @Synchronized
+    /** Close the connection without blocking on [writeLock]. */
     fun close() {
-        try { output?.flush() } catch (_: Exception) {}
-        try { socket?.close() } catch (_: Exception) {}
-        socket = null
-        input = null
+        val t = transport
+        transport = null
         output = null
+        input = null
+        try { t?.close() } catch (_: Exception) {}
+        try { capture?.close() } catch (_: Exception) {}
     }
 
     // ---------------------------------------------------------------- pixels

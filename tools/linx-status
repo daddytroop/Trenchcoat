@@ -46,8 +46,17 @@ minutes() {
   fi
 }
 
+# Escape text for xfce4-genmon-plugin XML markup (no forks).
+xml_escape() {
+  local v="$1"
+  v="${v//&/&amp;}"
+  v="${v//</&lt;}"
+  v="${v//>/&gt;}"
+  XML_OUT="$v"
+}
+
 battery() {
-  local level state icon tip plugged full_in
+  local level state icon tip plugged full_in nl=$'\n'
   level="${S[battery]:-}"
   case "$level" in '' | *[!0-9]*) echo "<txt></txt>"; return ;; esac
   state="${S[battery_state]:-}"
@@ -71,21 +80,22 @@ battery() {
   case "$full_in" in '' | *[!0-9]*) full_in=0 ;; esac
   if [ "$state" = charging ] && [ "$full_in" -gt 0 ]; then
     minutes "$full_in"
-    tip="$tip\nFull in about $TIME"
+    tip="${tip}${nl}Full in about $TIME"
   fi
-  [ "${S[power_saver]:-}" = 1 ] && tip="$tip\nBattery saver is on"
-  [ -n "${S[temp]:-}" ] && tip="$tip\nTemperature ${S[temp]} °C"
-  [ -n "${S[health]:-}" ] && tip="$tip\nBattery condition: ${S[health]}"
-  tip="$tip\n\nClick for quick settings"
+  [ "${S[power_saver]:-}" = 1 ] && tip="${tip}${nl}Battery saver is on"
+  [ -n "${S[temp]:-}" ] && tip="${tip}${nl}Temperature ${S[temp]} °C"
+  [ -n "${S[health]:-}" ] && tip="${tip}${nl}Battery condition: ${S[health]}"
+  tip="${tip}${nl}${nl}Click for quick settings"
+  xml_escape "$tip"
   # The level shows in the icon; the number is in the tooltip (the panel
   # is short of room on a phone).
-  printf '<icon>%s</icon><tool>%b</tool>' "$icon" "$tip"
+  printf '<icon>%s</icon><tool>%s</tool>' "$icon" "$XML_OUT"
   printf '<click>linx-phone quick</click>'
   printf '<iconclick>linx-phone quick</iconclick>\n'
 }
 
 network() {
-  local net icon tip strength name
+  local net icon tip strength name nl=$'\n'
   net="${S[net]:-}"
   case "${S[signal]:-}" in
     4) strength=excellent ;;
@@ -113,13 +123,14 @@ network() {
       fi ;;
   esac
   if [ "${S[vpn]:-}" = 1 ]; then
-    tip="$tip\nThrough a VPN"
+    tip="${tip}${nl}Through a VPN"
     case "$net" in none | vpn) ;; *) icon=network-vpn-symbolic ;; esac
   fi
-  [ "${S[metered]:-}" = 1 ] && [ "$net" != none ] && tip="$tip\nMetered: big downloads may cost data"
-  [ "${S[validated]:-}" = 0 ] && [ "$net" != none ] && tip="$tip\nConnected, but no internet yet (a sign-in page?)"
-  tip="$tip\n\nClick for quick settings: Wi-Fi, Bluetooth, brightness and more"
-  printf '<icon>%s</icon><tool>%b</tool>' "$icon" "$tip"
+  [ "${S[metered]:-}" = 1 ] && [ "$net" != none ] && tip="${tip}${nl}Metered: big downloads may cost data"
+  [ "${S[validated]:-}" = 0 ] && [ "$net" != none ] && tip="${tip}${nl}Connected, but no internet yet (a sign-in page?)"
+  tip="${tip}${nl}${nl}Click for quick settings: Wi-Fi, Bluetooth, brightness and more"
+  xml_escape "$tip"
+  printf '<icon>%s</icon><tool>%s</tool>' "$icon" "$XML_OUT"
   printf '<iconclick>linx-phone quick</iconclick>\n'
 }
 

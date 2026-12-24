@@ -9,14 +9,17 @@
 # Linux starts (LinuxRuntime.guestEnv). Prints LOCALE_READY.
 set -u
 L="${1:-}"
-[ -n "$L" ] || { echo "usage: linx-locale.sh ll_CC" >&2; exit 2; }
+if ! [[ "$L" =~ ^[a-z]{2,3}_[A-Z]{2}$ ]]; then
+  echo "usage: linx-locale.sh ll_CC" >&2
+  exit 2
+fi
 LANG_ONLY="${L%%_*}"
 NAME="$L.UTF-8"
 
-has_locale() { locale -a 2>/dev/null | tr 'A-Z' 'a-z' | grep -qx "$(echo "$L.utf8" | tr 'A-Z' 'a-z')"; }
+has_locale() { locale -a 2>/dev/null | tr 'A-Z' 'a-z' | grep -Fqx -- "$(echo "$L.utf8" | tr 'A-Z' 'a-z')"; }
 
 if ! has_locale; then
-  grep -qx "$NAME UTF-8" /etc/locale.gen 2>/dev/null || echo "$NAME UTF-8" >>/etc/locale.gen
+  grep -Fqx -- "$NAME UTF-8" /etc/locale.gen 2>/dev/null || echo "$NAME UTF-8" >>/etc/locale.gen
   locale-gen "$NAME" >/dev/null 2>&1 || true
   has_locale || { echo "LOCALE_FAILED $NAME"; exit 1; }
 fi

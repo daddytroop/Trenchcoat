@@ -33,8 +33,10 @@ say "Setting the version to $VERSION"
 python3 - "$VERSION" <<'PY'
 import re, sys
 version = sys.argv[1]
-parts = version[1:].split(".")
-code = int(parts[0]) * 100 + int(parts[1]) * 10 + int(parts[2])
+parts = [int(p) for p in version[1:].split(".")]
+# Monotonic across major/minor/patch bumps (v0.21.2 -> 2102, v1.0.0 -> 10000),
+# strictly greater than the legacy 0.21.1 versionCode (211).
+code = parts[0] * 10000 + parts[1] * 100 + parts[2]
 path = "app/build.gradle.kts"
 text = open(path, encoding="utf-8").read()
 text = re.sub(r'versionCode\s*=\s*\d+', 'versionCode = %d' % code, text)
@@ -59,6 +61,7 @@ DIST="$PROJECT/dist"
 rm -rf "$DIST"; mkdir -p "$DIST"
 found=0
 for apk in "$HOME"/AppData/Local/Trenchcoat/build/app/outputs/apk/*/release/*.apk \
+            "$HOME"/.cache/Trenchcoat/build/app/outputs/apk/*/release/*.apk \
             "$PROJECT"/app/build/outputs/apk/*/release/*.apk; do
   [ -f "$apk" ] || continue
   cp "$apk" "$DIST/"
@@ -67,8 +70,12 @@ done
 [ "$found" = "1" ] || { echo "no APKs were produced" >&2; exit 1; }
 
 # ---------------------------------------------------------------- notes
+TEMP_NOTES=""
+cleanup() { [ -n "$TEMP_NOTES" ] && rm -f "$TEMP_NOTES"; }
+trap cleanup EXIT
 if [ -z "$NOTES_FILE" ]; then
-  NOTES_FILE="$(mktemp)"
+  TEMP_NOTES="$(mktemp)"
+  NOTES_FILE="$TEMP_NOTES"
   {
     echo "## Trenchcoat $VERSION"
     echo
@@ -94,12 +101,16 @@ fi
 # ---------------------------------------------------------------- publish
 say "Publishing the release"
 cd "$PROJECT"
-git add -A
+git add app/build.gradle.kts
 if git diff --cached --quiet; then
   echo "nothing to commit"
 else
   git commit -q -m "Release $VERSION"
 fi
+
+git tag -a "$VERSION" -m "Trenchcoat $VERSION"
+git push origin main
+git push origin "$VERSION"
 
 ASSETS=()
 for apk in "$DIST"/*.apk; do
@@ -111,10 +122,6 @@ gh release create "$VERSION" "${ASSETS[@]}" \
   --title "$VERSION" \
   --notes-file "$NOTES_FILE" \
   --latest
-
-git tag -a "$VERSION" -m "Trenchcoat $VERSION"
-git push origin "$VERSION"
-git push origin main
 
 say "Done"
 echo "Release: https://github.com/$REPO/releases/tag/$VERSION"

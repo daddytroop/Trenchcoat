@@ -2,7 +2,6 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
-    alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -49,14 +48,15 @@ android {
 
     signingConfigs {
         create("release") {
-            // Debug keystore fallback so `assembleRelease` works out of the box.
-            // Replace with a real keystore for publishing.
             val ks = rootProject.file("keystore/release.jks")
-            if (ks.exists()) {
+            val storePw = (rootProject.findProperty("LINX_STORE_PASSWORD") as String?) ?: System.getenv("LINX_STORE_PASSWORD")
+            val alias = (rootProject.findProperty("LINX_KEY_ALIAS") as String?) ?: System.getenv("LINX_KEY_ALIAS")
+            val keyPw = (rootProject.findProperty("LINX_KEY_PASSWORD") as String?) ?: System.getenv("LINX_KEY_PASSWORD")
+            if (ks.exists() && !storePw.isNullOrBlank() && !alias.isNullOrBlank() && !keyPw.isNullOrBlank()) {
                 storeFile = ks
-                storePassword = (rootProject.findProperty("LINX_STORE_PASSWORD") as String?) ?: "ubuntu"
-                keyAlias = (rootProject.findProperty("LINX_KEY_ALIAS") as String?) ?: "ubuntu"
-                keyPassword = (rootProject.findProperty("LINX_KEY_PASSWORD") as String?) ?: "ubuntu"
+                storePassword = storePw
+                keyAlias = alias
+                keyPassword = keyPw
             }
         }
     }
@@ -71,7 +71,10 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("release")
+            val relSigning = signingConfigs.getByName("release")
+            if (relSigning.storeFile != null) {
+                signingConfig = relSigning
+            }
         }
     }
 
@@ -188,7 +191,7 @@ val linxScripts = tasks.register<BundleLinxScripts>("bundleLinxScripts") {
             "nosandbox-bwrap", "linx-windows.py", "xfce4-panel.xml", "apt-install.sh",
             "install-firefox.sh", "firefox", "linx-audio.sh", "linx-look.sh",
             "make-xfwm4-theme.py", "linx-folders.sh", "linx-bwrap", "linx-flatpak.sh", "linx-performance.sh", "linx-setup.sh",
-            "linx-apps.py", "linx-panel.sh", "linx-notify.py", "linx-snapshot.sh", "linx-locale.sh", "linx-phone", "linx-updates.sh", "linx-mic.sh", "linx-clip.py", "linx-status", "linx-print.sh", "linx-pkg", "linx-shell.sh", "99linx-tidy",
+            "linx-apps.py", "linx-panel.sh", "linx-notify.py", "linx-snapshot.sh", "linx-locale.sh", "linx-phone", "linx-updates.sh", "linx-clip.py", "linx-status", "linx-print.sh", "linx-pkg", "linx-shell.sh", "99linx-tidy",
         )
             .map { rootProject.file("tools/$it") }
     )
@@ -206,23 +209,14 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.activity.compose)
-    implementation(libs.androidx.core.splashscreen)
-    implementation(libs.androidx.profileinstaller)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
-    implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material3.window)
     implementation(libs.androidx.compose.material.icons.extended)
-    implementation(libs.androidx.compose.material.icons.extended)
-    debugImplementation(libs.androidx.compose.ui.tooling)
 
-    implementation(libs.androidx.datastore.preferences)
-    implementation(libs.androidx.webkit)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.kotlinx.serialization.json)
     // Draws the SVG icons of Linux apps in the launcher.
     implementation(libs.androidsvg)
 

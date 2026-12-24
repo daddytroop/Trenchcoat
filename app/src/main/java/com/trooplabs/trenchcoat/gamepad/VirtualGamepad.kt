@@ -190,6 +190,8 @@ fun VirtualGamepad(
         "face" to { FaceButtons(state, onHaptic) },
     )
     val density = LocalDensity.current
+    val currentOnMoved by androidx.compose.runtime.rememberUpdatedState(onMoved)
+    val currentSize by androidx.compose.runtime.rememberUpdatedState(settings.size)
     androidx.compose.runtime.CompositionLocalProvider(LocalPadColors provides padColors(settings.style, accent)) {
         Box(
             modifier
@@ -224,7 +226,7 @@ fun VirtualGamepad(
                                     detectDragGestures { change, drag ->
                                         change.consume()
                                         with(density) {
-                                            onMoved(name, drag.x.toDp().value * settings.size, drag.y.toDp().value * settings.size)
+                                            currentOnMoved(name, drag.x.toDp().value * currentSize, drag.y.toDp().value * currentSize)
                                         }
                                     }
                                 },
@@ -249,8 +251,11 @@ private fun ShoulderButton(label: String, pressed: Boolean, onDown: () -> Unit, 
                 detectTapGestures(
                     onPress = {
                         onDown()
-                        tryAwaitRelease()
-                        onUp()
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            onUp()
+                        }
                     },
                 )
             },
@@ -291,6 +296,7 @@ private fun AnalogStick(
                         onRelease()
                     },
                     onDrag = { change, _ ->
+                        change.consume()
                         val c = center ?: change.position
                         val dx = change.position.x - c.x
                         val dy = change.position.y - c.y
@@ -412,8 +418,11 @@ private fun FaceButton(
                 detectTapGestures(
                     onPress = {
                         onDown()
-                        tryAwaitRelease()
-                        onUp()
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            onUp()
+                        }
                     },
                 )
             },
@@ -440,8 +449,11 @@ private fun PadButton(
                 detectTapGestures(
                     onPress = {
                         onDown()
-                        tryAwaitRelease()
-                        onUp()
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            onUp()
+                        }
                     },
                 )
             },

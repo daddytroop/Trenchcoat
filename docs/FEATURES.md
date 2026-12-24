@@ -124,10 +124,11 @@ for amd64 and arm64; on 32-bit ARM the app installs GNOME Web instead.
 
 ## Sound
 PulseAudio in the container plays into a virtual sound card ("Phone") and
-streams it as raw PCM on 127.0.0.1:4713 (`linx-audio.sh`). The app plays
-that stream through Android (`AudioBridge.kt`), so Firefox, VLC and the rest
-come out of the phone's speaker, headphones or Bluetooth. Silence is not
-passed on, and the Android track pauses when nothing plays.
+streams it as raw PCM over the app-private Unix socket `/tmp/linx-audio.sock`
+(`linx-audio.sh`). The app plays that stream through Android (`AudioBridge.kt`),
+so Firefox, VLC and the rest come out of the phone's speaker, headphones or
+Bluetooth. After a short silent stretch the Android track pauses when nothing
+plays.
 
 ## Clipboard
 Copy on the phone, paste in Linux, and the other way round, in any
@@ -316,11 +317,11 @@ the phone's own apps.
 
 ## Microphone
 Linux apps can record from the phone's microphone ("Phone microphone", the
-default input). PulseAudio takes 48 kHz mono PCM on 127.0.0.1:4714 into a
-null sink, and its monitor is remapped as a source (`linx-audio.sh`).
-`linx-mic.sh` watches for recordings with `pactl subscribe` and writes
-`/tmp/linx-mic-wanted`. `MicBridge.kt` only records, and Android only shows
-its microphone indicator, while that says 1. Android asks for the
+default input). PulseAudio takes 48 kHz mono PCM over the app-private Unix
+socket `/tmp/linx-mic.sock` into a null sink, and its monitor is remapped as a
+source (`linx-audio.sh`). `linx-notify.py` watches for recordings with
+`pactl subscribe` and writes `/tmp/linx-mic-wanted`. `MicBridge.kt` only
+records, and Android only shows its microphone indicator, while that says 1. Android asks for the
 permission the first time a Linux app records. The foreground service (see
 Keeping Linux running) keeps it working while other apps are in front.
 

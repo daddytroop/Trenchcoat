@@ -42,6 +42,7 @@ case "${1:-}" in
       echo "SNAPSHOT_RESTORED"
     else
       rm -rf "$NEXT"
+      exit 1
     fi
     ;;
   *)

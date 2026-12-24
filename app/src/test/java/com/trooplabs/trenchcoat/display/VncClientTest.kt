@@ -139,18 +139,21 @@ class VncClientTest {
             Thread.sleep(500)
 
             val events = server.pointerEvents.toList()
-            assertEquals("wrong number of wheel events", 5, events.size)
+            // RFC 6143 §7.5.5: each notch is a press followed by a release (mask = 0).
+            assertEquals("wrong number of wheel events", 10, events.size)
 
-            val up = events.take(3)
-            up.forEach {
-                assertEquals("wrong wheel-up mask", VncClient.BUTTON_WHEEL_UP, it[0].toInt() and 0xFF)
+            val up = events.take(6)
+            up.forEachIndexed { i, it ->
+                val expectedMask = if (i % 2 == 0) VncClient.BUTTON_WHEEL_UP else 0
+                assertEquals("wrong wheel-up mask at $i", expectedMask, it[0].toInt() and 0xFF)
                 assertEquals("wrong x", 10, ((it[1].toInt() and 0xFF) shl 8) or (it[2].toInt() and 0xFF))
                 assertEquals("wrong y", 20, ((it[3].toInt() and 0xFF) shl 8) or (it[4].toInt() and 0xFF))
             }
 
-            val down = events.drop(3)
-            down.forEach {
-                assertEquals("wrong wheel-down mask", VncClient.BUTTON_WHEEL_DOWN, it[0].toInt() and 0xFF)
+            val down = events.drop(6)
+            down.forEachIndexed { i, it ->
+                val expectedMask = if (i % 2 == 0) VncClient.BUTTON_WHEEL_DOWN else 0
+                assertEquals("wrong wheel-down mask at $i", expectedMask, it[0].toInt() and 0xFF)
             }
 
             client.close()

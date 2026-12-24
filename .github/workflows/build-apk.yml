@@ -68,7 +68,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/ubuntubuild
-          key: rootfs-${{ inputs.abi || 'arm64' }}-${{ hashFiles('tools/build_rootfs.sh') }}
+          key: rootfs-${{ inputs.abi || 'arm64' }}-${{ hashFiles('tools/build_rootfs.sh', 'tools/display-start.sh', 'tools/desktop-start.sh', 'tools/tint2rc', 'tools/gamepad-helper.py', 'tools/make_wallpaper.py') }}
+
+      - name: Validate guest shell and Python scripts
+        run: |
+          for f in tools/*.sh tools/linx-pkg tools/linx-phone tools/linx-status tools/firefox tools/nosandbox-bwrap; do
+            bash -n "$f"
+          done
+          python3 -m py_compile tools/*.py tools/linx-bwrap
+          python3 tools/test_gamepad_helper.py
 
       - name: Build the Ubuntu 26.04 rootfs
         run: |
@@ -82,17 +90,29 @@ jobs:
           # The cache and the app's assets must be readable by the runner.
           sudo chown -R "$(id -u):$(id -g)" /opt/ubuntubuild app/src
 
-      - name: Run the unit tests
-        run: ./gradlew -Ptrenchcoat.buildDir="$GITHUB_WORKSPACE/build" :app:testArm64DebugUnitTest --rerun-tasks
+      - name: Run unit tests and lint
+        env:
+          ABI: ${{ inputs.abi || 'arm64' }}
+        run: |
+          ABI_CAP="$(tr '[:lower:]' '[:upper:]' <<< "${ABI:0:1}")${ABI:1}"
+          ./gradlew -Ptrenchcoat.buildDir="$GITHUB_WORKSPACE/build" \
+            ":app:test${ABI_CAP}DebugUnitTest" \
+            ":app:lint${ABI_CAP}Debug" \
+            --rerun-tasks
 
-      - name: Build the APK
-        run: ./gradlew -Ptrenchcoat.buildDir="$GITHUB_WORKSPACE/build" :app:assembleDebug
+      - name: Build the APK (debug + R8 release check)
+        env:
+          ABI: ${{ inputs.abi || 'arm64' }}
+        run: |
+          ABI_CAP="$(tr '[:lower:]' '[:upper:]' <<< "${ABI:0:1}")${ABI:1}"
+          ./gradlew -Ptrenchcoat.buildDir="$GITHUB_WORKSPACE/build" \
+            ":app:assemble${ABI_CAP}Debug" \
+            ":app:assemble${ABI_CAP}Release"
 
       - name: Upload the APK
         uses: actions/upload-artifact@v4
         with:
           name: trenchcoat-apk
-          # Only this architecture's: the others are built without a rootfs.
           path: build/app/outputs/apk/${{ inputs.abi || 'arm64' }}/debug/*.apk
           if-no-files-found: error
           retention-days: 14
@@ -127,7 +147,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /opt/ubuntubuild
-          key: rootfs-integration-amd64-${{ hashFiles('tools/build_rootfs.sh') }}
+          key: rootfs-integration-amd64-${{ hashFiles('tools/build_rootfs.sh', 'tools/display-start.sh', 'tools/desktop-start.sh', 'tools/tint2rc', 'tools/gamepad-helper.py', 'tools/make_wallpaper.py') }}
 
       - name: Build the Ubuntu 26.04 rootfs
         run: |

@@ -99,13 +99,20 @@ def main():
             isinstance(payload, bytearray),
             "the description is a mutable buffer (the kernel writes back into it)",
         )
-        # name[80] + id[4 x u16] + ff_effects_max[u32] + absmax[64 x s32]
-        check(len(payload) == 80 + 8 + 4 + 64 * 4,
+        # struct uinput_setup: id[4 x u16] + name[80] + ff_effects_max[u32] = 92 bytes (0x5c)
+        check(len(payload) == 8 + 80 + 4,
               "the description has the size the kernel expects (%d bytes)" % len(payload))
+        bustype, vendor, product, version = struct.unpack("HHHH", payload[:8])
+        check(bustype == 0x03, "bustype is BUS_USB (got 0x%x)" % bustype)
         check(
-            payload[:80].rstrip(b"\x00") == b"Trenchcoat Virtual Gamepad",
+            payload[8:88].rstrip(b"\x00") == b"Trenchcoat Virtual Gamepad",
             "the device is named",
         )
+
+    abs_setups = [c for c in calls if c[0] == helper.UI_ABS_SETUP]
+    check(len(abs_setups) == 6, "all six axes are configured with UI_ABS_SETUP (%d)" % len(abs_setups))
+    if abs_setups:
+        check(all(len(c[1]) == 28 for c in abs_setups), "each uinput_abs_setup is 28 bytes")
 
     evbits = [c for c in calls if c[0] == helper.UI_SET_EVBIT]
     check(len(evbits) == 3, "three event types are announced (syn, key, abs)")
@@ -118,6 +125,20 @@ def main():
 
     absbits = [c for c in calls if c[0] == helper.UI_SET_ABSBIT]
     check(len(absbits) == 6, "the six axes are announced (%d)" % len(absbits))
+
+    print("=== emitting events ===")
+    writes = []
+    real_write = os.write
+    os.write = lambda fd, data: (writes.append(data), len(data))[1]
+    try:
+        pad.axis(helper.ABS_X, 0.5)
+        pad.trigger(helper.ABS_Z, 1.0)
+        pad.button(helper.BTN_A, True)
+        pad.sync()
+    finally:
+        os.write = real_write
+    check(len(writes) == 4, "axis, trigger, button, sync emit 4 input_event structs")
+    check(all(len(w) == helper.EV_SIZE for w in writes), "each input_event has EV_SIZE bytes")
 
     print("=== closing the pad ===")
     calls.clear()

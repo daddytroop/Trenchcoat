@@ -119,14 +119,22 @@ internal fun notForThisPhone(app: StoreApp, droidDeckInstalled: Boolean = false)
     }
 }
 
+private val VALID_FLATPAK_ID = Regex("^[A-Za-z0-9_.-]+$")
+private val VALID_DEB_PKG = Regex("^[a-z0-9][a-z0-9+.-]+$")
+
+internal fun isValidFlatpakId(id: String): Boolean = VALID_FLATPAK_ID.matches(id)
+internal fun isValidDebianPackage(pkg: String): Boolean = VALID_DEB_PKG.matches(pkg)
+
 /**
  * Turns Flathub on if it is not yet (linx-flatpak.sh), then installs.
  * Flatpak only prints how far the download is when it writes to a
  * terminal, so it gets one (`script`).
  */
-internal fun flatpakInstaller(id: String) =
-    "/usr/local/lib/linx/linx-flatpak.sh >/dev/null && " +
-        "COLUMNS=100 script -qfec 'flatpak install -y flathub $id' /dev/null"
+internal fun flatpakInstaller(id: String): String {
+    require(isValidFlatpakId(id)) { "Invalid Flathub id: $id" }
+    return "/usr/local/lib/linx/linx-flatpak.sh >/dev/null && " +
+        "FLATPAK_APP_ID=${shellQuote(id)} COLUMNS=100 script -qfec 'flatpak install -y flathub -- \"\$FLATPAK_APP_ID\"' /dev/null"
+}
 
 private fun flathubApp(id: String, name: String, summary: String, icon: ImageVector, accent: Long) = StoreApp(
     pkg = id, name = name, summary = summary, command = listOf("/usr/bin/flatpak", "run", id),
@@ -266,6 +274,9 @@ fun StoreScreen(
     iconRoot: java.io.File? = null,
 ) {
     var source by remember { mutableStateOf(if (showUpdates) StoreSource.UPDATES else StoreSource.FLATHUB) }
+    LaunchedEffect(showUpdates) {
+        if (showUpdates) source = StoreSource.UPDATES
+    }
     // Flathub's front page: popular apps, or one category's.
     var category by remember { mutableStateOf<String?>(null) }
     // One of the front page's collections, opened with "See all".
@@ -277,6 +288,9 @@ fun StoreScreen(
     var details by remember { mutableStateOf<StoreApp?>(null) }
     var progress by remember { mutableStateOf<Int?>(null) }
     var query by remember { mutableStateOf(initialQuery) }
+    LaunchedEffect(initialQuery) {
+        if (initialQuery.isNotBlank()) query = initialQuery
+    }
     var results by remember { mutableStateOf<List<StoreApp>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     // Package name (or Flathub app id) -> installed, for everything on screen.
@@ -312,9 +326,10 @@ fun StoreScreen(
     suspend fun refreshStatus(apps: List<StoreApp>) {
         if (apps.isEmpty()) return
         val (flatpaks, debs) = apps.partition { it.flatpak }
-        if (debs.isNotEmpty()) {
+        val validDebs = debs.filter { isValidDebianPackage(it.pkg) }
+        if (validDebs.isNotEmpty()) {
             val out = runGuest(
-                "/usr/local/lib/linx/apt-install.sh --status " + debs.joinToString(" ") { it.pkg },
+                "/usr/local/lib/linx/apt-install.sh --status " + validDebs.joinToString(" ") { shellQuote(it.pkg) },
                 60,
             )
             out.lines().forEach { line ->
@@ -374,7 +389,7 @@ fun StoreScreen(
             val words = query.trim().lowercase().split(Regex("\\s+"))
             runGuest("/usr/local/lib/linx/flatpak-search.sh flathub", 300).lines().mapNotNull { line ->
                 val p = line.split("|").map { it.trim() }
-                if (p.size < 3 || p[0].isBlank()) return@mapNotNull null
+                if (p.size < 3 || !isValidFlatpakId(p[0])) return@mapNotNull null
                 val text = line.lowercase()
                 if (words.any { it !in text }) null
                 else {
@@ -396,8 +411,9 @@ fun StoreScreen(
         } else {
             runGuest("/usr/local/lib/linx/apt-install.sh --search ${shellQuote(query.trim())}", 300).lines().mapNotNull { line ->
                 val p = line.split("|", limit = 2)
-                if (p.size < 2 || p[0].isBlank() || p[0].contains(' ')) null
-                else StoreApp(pkg = p[0].trim(), name = p[0].trim(), summary = p[1].trim(), command = listOf(p[0].trim()))
+                val pkg = p.getOrNull(0)?.trim().orEmpty()
+                if (p.size < 2 || !isValidDebianPackage(pkg)) null
+                else StoreApp(pkg = pkg, name = pkg, summary = p[1].trim(), command = listOf(pkg))
             }
         }
         refreshStatus(results)
@@ -417,12 +433,20 @@ fun StoreScreen(
             } else {
                 "Installing ${app.name}… the first install also downloads Ubuntu's package lists."
             }
-            val cmd = app.installer ?: ("/usr/local/lib/linx/apt-install.sh " + app.packages.joinToString(" "))
+            val cmd = app.installer ?: run {
+                val safePkgs = app.packages.filter { isValidDebianPackage(it) }
+                if (safePkgs.isEmpty()) {
+                    message = "${app.name} could not be installed: invalid package name."
+                    installing = null
+                    return@launch
+                }
+                "/usr/local/lib/linx/apt-install.sh " + safePkgs.joinToString(" ") { shellQuote(it) }
+            }
             // Flatpak prints "42%" as it downloads; keep the latest where the
             // app can read it.
             val progressFile = tmpDir?.let { java.io.File(it, "linx-store-progress") }
-            progressFile?.delete()
-            val watch = if (app.flatpak && progressFile != null) scope.launch {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { progressFile?.delete() }
+            val watch = if (app.flatpak && progressFile != null) scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 while (true) {
                     delay(700)
                     val last = try {
@@ -430,7 +454,11 @@ fun StoreScreen(
                     } catch (_: Exception) {
                         null
                     }
-                    last?.trim()?.removeSuffix("%")?.toIntOrNull()?.let { progress = it.coerceIn(0, 100) }
+                    last?.trim()?.removeSuffix("%")?.toIntOrNull()?.let { pct ->
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            progress = pct.coerceIn(0, 100)
+                        }
+                    }
                 }
             } else null
             val out = if (app.flatpak) {
@@ -714,8 +742,8 @@ private fun UpdatesPane(
             working = true
             note = null
             val file = tmpDir?.let { java.io.File(it, "linx-updates-progress") }
-            file?.delete()
-            val watch = if (file != null) scope.launch {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { file?.delete() }
+            val watch = if (file != null) scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 while (true) {
                     delay(700)
                     val last = try {
@@ -723,7 +751,11 @@ private fun UpdatesPane(
                     } catch (_: Exception) {
                         null
                     }
-                    com.trooplabs.trenchcoat.linux.Updates.progress(last)?.let { progress = it }
+                    com.trooplabs.trenchcoat.linux.Updates.progress(last)?.let { pct ->
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            progress = pct
+                        }
+                    }
                 }
             } else null
             val out = runGuest(
@@ -1036,44 +1068,6 @@ private fun StoreDetails(
 }
 
 private fun shellQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
-
-@Composable
-private fun StoreSearchField(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    placeholder: String,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .height(48.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(Ui.cardRaised)
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Default.Search, contentDescription = null, tint = Ui.inkSoft)
-        Spacer(Modifier.width(12.dp))
-        Box(Modifier.weight(1f)) {
-            if (query.isEmpty()) {
-                Text(placeholder, color = Ui.inkSoft, fontSize = 16.sp)
-            }
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = TextStyle(color = Ui.ink, fontSize = 16.sp),
-                cursorBrush = SolidColor(UbuntuPalette.UbuntuOrange),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        if (query.isNotEmpty()) {
-            IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.Close, contentDescription = "Clear", tint = Ui.inkSoft)
-            }
-        }
-    }
-}
 
 @Composable
 private fun StoreRow(

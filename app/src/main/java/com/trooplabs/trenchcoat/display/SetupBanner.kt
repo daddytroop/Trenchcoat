@@ -59,8 +59,8 @@ data class SetupStatus(
             val stepLine = log.lastOrNull { it.startsWith("STEP ") } ?: return null
             val head = stepLine.removePrefix("STEP ").split(" ", limit = 2)
             val nums = head[0].split("/")
-            val step = nums.getOrNull(0)?.toIntOrNull() ?: return null
-            val total = nums.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(step) ?: return null
+            val step = (nums.getOrNull(0)?.toIntOrNull() ?: return null).coerceAtLeast(1)
+            val total = (nums.getOrNull(1)?.toIntOrNull() ?: return null).coerceAtLeast(step)
             val title = head.getOrElse(1) { "" }
 
             var within = 0f

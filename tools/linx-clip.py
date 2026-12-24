@@ -37,6 +37,11 @@ x11.XChangeProperty.argtypes = [ctypes.c_void_p, Window, Atom, Atom, ctypes.c_in
 x11.XSendEvent.argtypes = [ctypes.c_void_p, Window, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
 x11.XFlush.argtypes = [ctypes.c_void_p]
 
+XErrorHandler = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+x11.XSetErrorHandler.argtypes = [XErrorHandler]
+x11.XSetErrorHandler.restype = ctypes.c_void_p
+_IGNORE_X_ERROR = XErrorHandler(lambda _dpy, _ev: 0)
+
 SELECTION_CLEAR = 29
 SELECTION_REQUEST = 30
 SELECTION_NOTIFY = 31
@@ -65,6 +70,7 @@ def main():
     dpy = x11.XOpenDisplay(os.environ.get("DISPLAY", ":98").encode())
     if not dpy:
         sys.exit("cannot open the display")
+    x11.XSetErrorHandler(_IGNORE_X_ERROR)
     atom = lambda name: x11.XInternAtom(dpy, name.encode(), 0)
     clipboard, targets, utf8 = atom("CLIPBOARD"), atom("TARGETS"), atom("UTF8_STRING")
     string, text_atom, plain = atom("STRING"), atom("TEXT"), atom("text/plain;charset=utf-8")

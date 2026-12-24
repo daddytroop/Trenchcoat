@@ -48,6 +48,7 @@ object Updates {
     }
 
     /** Say on the phone that [count] updates are waiting; none clears it. */
+    @android.annotation.SuppressLint("MissingPermission")
     fun notify(context: Context, count: Int) {
         val manager = NotificationManagerCompat.from(context)
         if (count <= 0) {

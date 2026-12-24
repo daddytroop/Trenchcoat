@@ -27,22 +27,6 @@ class UbuntuApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         installCrashHandler()
-        // The install log is written to a separate file, but folding it into
-        // crash.log means one command is enough to diagnose a failed install.
-        mirrorInstallLog()
-    }
-
-    /** Copy the tail of the install log into crash.log so one file has it all. */
-    private fun mirrorInstallLog() {
-        try {
-            val installLog = File(filesDir, "install.log")
-            if (!installLog.exists()) return
-            val tail = installLog.readText().takeLast(16 * 1024)
-            if (tail.isBlank()) return
-            val crash = File(filesDir, "crash.log")
-            crash.appendText("\n=== install log ===\n$tail\n")
-        } catch (_: Throwable) {
-        }
     }
 
     private fun installCrashHandler() {
@@ -61,10 +45,7 @@ class UbuntuApplication : Application() {
 
     private fun writeCrashLog(thread: Thread, error: Throwable) {
         val file = File(filesDir, "crash.log")
-        val stack = StringWriter().also { sw ->
-            error.printStackTrace(PrintWriter(sw))
-            sw.toString()
-        }
+        val stack = StringWriter().apply { error.printStackTrace(PrintWriter(this)) }.toString()
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         val text = buildString {
             append("=== $stamp ===\n")

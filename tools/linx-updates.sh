@@ -55,7 +55,7 @@ apply() {
     fi
   fi
   # New menu entries get the same clean-up as the image's.
-  python3 /usr/local/lib/linx/linx-apps.py --tidy >/dev/null 2>&1 || true
+  python3 /usr/local/lib/linx/linx-apps.py --tidy >/dev/null 2>&1 9>&- || true
   if [ -z "$failed" ]; then
     echo UPDATES_DONE
   else

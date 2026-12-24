@@ -175,6 +175,9 @@ fun TrackpadScreen(
     }
 }
 
+private var capturedCarryX = 0f
+private var capturedCarryY = 0f
+
 /** A captured mouse event: relative motion, buttons and the wheel. */
 private fun handleCapturedMouse(session: DisplaySession, event: MotionEvent) {
     val buttons = event.buttonState
@@ -189,9 +192,23 @@ private fun handleCapturedMouse(session: DisplaySession, event: MotionEvent) {
         else -> {
             // A captured mouse reports how far it moved, not where it is.
             val relative = event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)
-            val dx = if (relative) event.x else event.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
-            val dy = if (relative) event.y else event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
-            session.movePointer(dx.toInt(), dy.toInt(), mask)
+            var totalDx = 0f
+            var totalDy = 0f
+            for (h in 0 until event.historySize) {
+                totalDx += if (relative) event.getHistoricalX(h) else event.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_X, h)
+                totalDy += if (relative) event.getHistoricalY(h) else event.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_Y, h)
+            }
+            totalDx += if (relative) event.x else event.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
+            totalDy += if (relative) event.y else event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
+            capturedCarryX += totalDx
+            capturedCarryY += totalDy
+            val ix = capturedCarryX.toInt()
+            val iy = capturedCarryY.toInt()
+            capturedCarryX -= ix
+            capturedCarryY -= iy
+            if (ix != 0 || iy != 0 || event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS || event.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE) {
+                session.movePointer(ix, iy, mask)
+            }
         }
     }
 }
@@ -205,6 +222,7 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.trackpad
     session: DisplaySession,
     heldButtons: () -> Int,
 ) {
+    val slop = viewConfiguration.touchSlop
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         if (down.type == PointerType.Mouse) return@awaitEachGesture
@@ -236,11 +254,11 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.trackpad
                     // Fingers moving down pull the content down, as on a phone.
                     session.scroll(session.pointerX, session.pointerY, steps)
                 }
-            } else {
+            } else if (fingers == 1) {
                 val delta: Offset = pressed[0].positionChange()
                 moved += hypot(delta.x, delta.y)
                 // Holding still before moving starts a drag.
-                if (!dragging && moved < 12f && event.changes[0].uptimeMillis - start > 450) {
+                if (!dragging && moved < slop && event.changes[0].uptimeMillis - start > 450) {
                     dragging = true
                     session.movePointer(0, 0, heldButtons() or 1)
                 }
@@ -262,11 +280,11 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.trackpad
         val held = heldButtons()
         when {
             dragging -> session.movePointer(0, 0, held)
-            moved < 12f && fingers >= 2 -> {
+            moved < slop && fingers >= 2 -> {
                 session.movePointer(0, 0, held or 4)
                 session.movePointer(0, 0, held)
             }
-            moved < 12f -> {
+            moved < slop -> {
                 session.movePointer(0, 0, held or 1)
                 session.movePointer(0, 0, held)
             }
@@ -287,11 +305,14 @@ private fun MouseButton(label: String, modifier: Modifier, onPress: (Boolean) ->
                     awaitFirstDown()
                     down = true
                     onPress(true)
-                    do {
-                        val event = awaitPointerEvent()
-                    } while (event.changes.any { it.pressed })
-                    down = false
-                    onPress(false)
+                    try {
+                        do {
+                            val event = awaitPointerEvent()
+                        } while (event.changes.any { it.pressed })
+                    } finally {
+                        down = false
+                        onPress(false)
+                    }
                 }
             },
         contentAlignment = Alignment.Center,

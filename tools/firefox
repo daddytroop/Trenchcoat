@@ -26,6 +26,7 @@ export MOZ_ENABLE_WAYLAND=0
 # it uses its own. Read when Firefox starts, so after docking or
 # undocking it applies from the next start.
 SCALE="$(cat /tmp/linx-ui-scale 2>/dev/null || echo 2)"
+case "$SCALE" in '' | *[!0-9]*) SCALE=2 ;; esac
 ZOOM="-1.0"
 if [ "$SCALE" -ge 2 ]; then
   WIDTH="$(xdpyinfo 2>/dev/null | awk '/dimensions:/ { split($2, d, "x"); print d[1] < d[2] ? d[1] : d[2]; exit }')"

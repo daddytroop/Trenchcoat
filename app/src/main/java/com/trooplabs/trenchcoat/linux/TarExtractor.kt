@@ -61,12 +61,14 @@ class TarExtractor(
 
         var failedEntries = 0L
 
+        destination.mkdirs()
+        val destCanonical = destination.canonicalFile
+
         stream.use { input ->
             val header = ByteArray(512)
-            // GNU tar stores long paths in a preceding 'L' entry; the actual
-            // file name then lives in that entry's data, so we must read it
-            // (and skip its bytes) or the whole stream gets misaligned.
+            // GNU tar stores long paths/link targets in preceding 'L'/'K' entries.
             var longName: String? = null
+            var longLink: String? = null
             val dirModes = mutableListOf<Pair<File, Int>>()
 
             while (true) {
@@ -81,10 +83,21 @@ class TarExtractor(
 
                 // 'L' = GNU long name, 'K' = GNU long link, 'x'/'g' = pax headers.
                 if (typeFlag == 'L' || typeFlag == 'K' || typeFlag == 'x' || typeFlag == 'g') {
-                    if (typeFlag == 'L' && size in 1..MAX_LONG_NAME) {
+                    if ((typeFlag == 'L' || typeFlag == 'K') && size in 1..MAX_LONG_NAME) {
                         val data = ByteArray(size.toInt())
                         if (readFully(input, data)) {
-                            longName = String(data, Charsets.UTF_8).trimEnd('\u0000')
+                            val text = String(data, Charsets.UTF_8).trimEnd('\u0000')
+                            if (typeFlag == 'L') longName = text else longLink = text
+                        }
+                    } else if (typeFlag == 'x' && size in 1..MAX_LONG_NAME) {
+                        val data = ByteArray(size.toInt())
+                        if (readFully(input, data)) {
+                            parsePax(String(data, Charsets.UTF_8)) { k, v ->
+                                when (k) {
+                                    "path" -> longName = v
+                                    "linkpath" -> longLink = v
+                                }
+                            }
                         }
                     } else if (size > 0) {
                         skipFully(input, size)
@@ -95,9 +108,19 @@ class TarExtractor(
 
                 val fullName = longName
                     ?: (if (prefix.isNotEmpty()) "$prefix/$name" else name)
+                val linkOverride = longLink
                 longName = null
+                longLink = null
 
-                val target = File(destination, fullName)
+                val target = resolveSafely(destCanonical, fullName)
+                if (target == null) {
+                    // Reject Tar Slip path traversal entries while keeping the stream aligned.
+                    failedEntries++
+                    if (size > 0) skipFully(input, size)
+                    val pad = (512 - (size % 512)) % 512
+                    if (pad > 0) skipFully(input, pad)
+                    continue
+                }
                 // The archive's own root entry ("." or "./") maps onto the
                 // extraction destination, which is OUR directory - its mode
                 // must not be applied, or the installer could end up unable
@@ -105,6 +128,7 @@ class TarExtractor(
                 val isArchiveRoot = fullName.trim('/').isEmpty() ||
                     fullName.trim('/') == "."
 
+                var consumed = 0L
                 // A single unwritable entry must not abort the whole
                 // extraction: the rootfs is ~20,000 files and a stray
                 // problem (a name the filesystem cannot represent, for
@@ -122,7 +146,7 @@ class TarExtractor(
                         directories++
                     }
                     '2' -> {
-                        val linkTarget = cString(header, 157, 100)
+                        val linkTarget = linkOverride ?: cString(header, 157, 100)
                         symlinkEntries++
                         target.parentFile?.mkdirs()
                         // A previous entry may have created a real directory
@@ -139,8 +163,13 @@ class TarExtractor(
                             // Fall back to a copy of the target if symlinks
                             // are unavailable (e.g. some filesystems).
                             try {
-                                val resolved = File(destination, linkTarget)
-                                if (resolved.exists()) {
+                                val resolved = if (linkTarget.startsWith("/")) {
+                                    resolveSafely(destCanonical, linkTarget.trimStart('/'))
+                                } else {
+                                    val candidate = File(target.parentFile ?: destCanonical, linkTarget)
+                                    if (isInside(destCanonical, candidate.canonicalFile)) candidate else null
+                                }
+                                if (resolved != null && resolved.isFile) {
                                     resolved.copyTo(target, overwrite = true)
                                 }
                             } catch (_: Exception) {
@@ -149,7 +178,9 @@ class TarExtractor(
                     }
                     '0', '\u0000', '7' -> {
                         target.parentFile?.mkdirs()
-                        target.outputStream().use { out -> copyExactly(input, out, size) }
+                        target.outputStream().use { out ->
+                            consumed = copyExactly(input, out, size)
+                        }
                         // The permission bits live in the tar header; without
                         // them every binary would land non-executable and the
                         // container could not start a shell.
@@ -158,32 +189,45 @@ class TarExtractor(
                         bytes += size
                     }
                     '1' -> {
-                        val linkTarget = cString(header, 157, 100)
-                        target.parentFile?.mkdirs()
-                        try {
-                            java.nio.file.Files.createLink(
-                                target.toPath(),
-                                File(destination, linkTarget).toPath(),
-                            )
-                            files++
-                        } catch (_: Exception) {
+                        val linkTarget = linkOverride ?: cString(header, 157, 100)
+                        val resolved = resolveSafely(destCanonical, linkTarget)
+                        if (resolved != null) {
+                            target.parentFile?.mkdirs()
+                            try {
+                                java.nio.file.Files.createLink(
+                                    target.toPath(),
+                                    resolved.toPath(),
+                                )
+                                files++
+                            } catch (_: Exception) {
+                                // Android app storage forbids hard links: copy the target instead.
+                                if (resolved.isFile) {
+                                    resolved.copyTo(target, overwrite = true)
+                                    files++
+                                }
+                            }
+                        } else {
+                            failedEntries++
                         }
                     }
                     else -> {
                         // Unknown entry types still carry data that has to be
                         // consumed, otherwise the next header read is garbage.
-                        if (size > 0) skipFully(input, size)
+                        if (size > 0) {
+                            skipFully(input, size)
+                            consumed = size
+                        }
                     }
                 }
                 } catch (e: Exception) {
                     // A full disk is not one entry's problem: every file
                     // after this one would be missing too.
                     if (FreeSpace.isDiskFull(e)) throw e
-                    // Keep going, but make sure the entry's payload is
-                    // consumed so the stream stays in sync.
+                    // Keep going, but consume only the unread remainder so the stream stays in sync.
                     failedEntries++
                     try {
-                        if (size > 0) skipFully(input, size)
+                        val remaining = size - consumed
+                        if (remaining > 0) skipFully(input, remaining)
                     } catch (_: Exception) {
                     }
                 }
@@ -209,6 +253,46 @@ class TarExtractor(
         return Result(files, bytes, symlinks, directories, symlinkEntries, failedEntries)
     }
 
+    private fun isInside(base: File, candidate: File): Boolean {
+        val basePath = base.path
+        val candPath = candidate.path
+        return candPath == basePath || candPath.startsWith(basePath + File.separator)
+    }
+
+    private fun resolveSafely(baseCanonical: File, entryPath: String): File? {
+        val cleaned = entryPath.trimStart('/')
+        if (cleaned.isEmpty() || cleaned == ".") return baseCanonical
+        // Reject explicit traversal segments without dereferencing symlinks inside rootfs
+        // (Ubuntu rootfs legitimately extracts files through merged-/usr symlinks like bin -> usr/bin).
+        val parts = cleaned.split('/')
+        var depth = 0
+        for (p in parts) {
+            when (p) {
+                "", "." -> {}
+                ".." -> {
+                    depth--
+                    if (depth < 0) return null
+                }
+                else -> depth++
+            }
+        }
+        return File(baseCanonical, cleaned)
+    }
+
+    private fun parsePax(data: String, onRecord: (String, String) -> Unit) {
+        var idx = 0
+        while (idx < data.length) {
+            val sp = data.indexOf(' ', idx)
+            if (sp < 0) break
+            val len = data.substring(idx, sp).toIntOrNull() ?: break
+            if (len <= 0 || idx + len > data.length) break
+            val record = data.substring(sp + 1, idx + len).trimEnd('\n')
+            val eq = record.indexOf('=')
+            if (eq > 0) onRecord(record.substring(0, eq), record.substring(eq + 1))
+            idx += len
+        }
+    }
+
     private fun readFully(input: InputStream, buf: ByteArray): Boolean {
         var read = 0
         while (read < buf.size) {
@@ -219,16 +303,19 @@ class TarExtractor(
         return true
     }
 
-    private fun copyExactly(input: InputStream, output: OutputStream, size: Long) {
+    private fun copyExactly(input: InputStream, output: OutputStream, size: Long): Long {
         val buf = ByteArray(64 * 1024)
         var remaining = size
+        var copied = 0L
         while (remaining > 0) {
             val want = minOf(remaining, buf.size.toLong()).toInt()
             val n = input.read(buf, 0, want)
             if (n < 0) break
             output.write(buf, 0, n)
             remaining -= n
+            copied += n
         }
+        return copied
     }
 
     private fun skipFully(input: InputStream, count: Long) {

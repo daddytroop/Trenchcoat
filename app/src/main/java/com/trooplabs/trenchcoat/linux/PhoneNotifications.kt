@@ -25,6 +25,9 @@ class PhoneNotifications : NotificationListenerService() {
     companion object {
         private const val TAG = "PhoneNotifications"
         private const val PREF = "phone_notes"
+        private val writer = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "phone-notes-io").apply { isDaemon = true }
+        }
 
         fun enabled(context: Context) =
             context.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean(PREF, true)
@@ -52,17 +55,20 @@ class PhoneNotifications : NotificationListenerService() {
 
         /** A notification for the Linux desktop (linx-notify.py shows it). */
         fun toLinux(context: Context, app: String, title: String, body: String, urgent: Boolean = false, icon: String = "phone") {
-            try {
-                val dir = File(LinuxPaths(context).sharedTmpDir, "linx-phone-notes").apply { mkdirs() }
-                val json = JSONObject()
-                    .put("app", app).put("title", title).put("body", body)
-                    .put("urgent", urgent).put("icon", icon)
-                val name = "${System.currentTimeMillis()}-${(Math.random() * 1e6).toInt()}"
-                val tmp = File(dir, ".$name")
-                tmp.writeText(json.toString())
-                tmp.renameTo(File(dir, "$name.json"))
-            } catch (e: Exception) {
-                Log.w(TAG, "cannot pass a notification", e)
+            val appContext = context.applicationContext
+            writer.execute {
+                try {
+                    val dir = File(LinuxPaths(appContext).sharedTmpDir, "linx-phone-notes").apply { mkdirs() }
+                    val json = JSONObject()
+                        .put("app", app).put("title", title).put("body", body)
+                        .put("urgent", urgent).put("icon", icon)
+                    val name = "${System.currentTimeMillis()}-${(Math.random() * 1e6).toInt()}"
+                    val tmp = File(dir, ".$name")
+                    tmp.writeText(json.toString())
+                    tmp.renameTo(File(dir, "$name.json"))
+                } catch (e: Exception) {
+                    Log.w(TAG, "cannot pass a notification", e)
+                }
             }
         }
     }

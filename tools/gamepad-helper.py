@@ -25,7 +25,7 @@ import sys
 import time
 
 UINPUT_PATH = "/dev/uinput"
-FIFO_PATH = "/run/linx-gamepad.fifo"
+FIFO_PATH = "/tmp/linx-gamepad.fifo"
 
 # --- uinput ioctl numbers (generic, stable across kernels) ---
 UI_DEV_CREATE = 0x5501
@@ -56,15 +56,15 @@ BUTTON_MAP = {
 }
 
 # struct input_event: { struct timeval time; __u16 type; __u16 code; __s32 value; }
-# timeval is 16 bytes on 64-bit and 8 bytes on 32-bit.
-_TIMEVAL_FMT = "ll" if struct.calcsize("l") == 8 else "ll"
-_EV_FMT = _TIMEVAL_FMT + "HHi"
+_EV_FMT = "llHHi"
 EV_SIZE = struct.calcsize(_EV_FMT)
 
 
 def ev(type_, code, value):
-    return struct.pack(_EV_FMT, int(time.time()), int(time.time() % 1 * 1000000),
-                       type_, code, value)
+    now = time.time()
+    sec = int(now)
+    usec = int((now - sec) * 1_000_000)
+    return struct.pack(_EV_FMT, sec, usec, type_, code, value)
 
 
 class VirtualPad:
@@ -75,24 +75,35 @@ class VirtualPad:
         fcntl_ioctl(self.fd, UI_SET_EVBIT, EV_ABS)
         for code in BUTTON_MAP.values():
             fcntl_ioctl(self.fd, UI_SET_KEYBIT, code)
-        for code in (ABS_X, ABS_Y, ABS_RX, ABS_RY, ABS_Z, ABS_RZ):
-            fcntl_ioctl(self.fd, UI_SET_ABSBIT, code)
 
-        # struct uinput_user_dev {
+        # Configure each axis range via UI_ABS_SETUP:
+        # struct uinput_abs_setup {
+        #     __u16 code; (__u16 pad);
+        #     struct input_absinfo { __s32 value, minimum, maximum, fuzz, flat, resolution; } absinfo;
+        # } -> 28 bytes (0x1c)
+        axes = [
+            (ABS_X, -32767, 32767),
+            (ABS_Y, -32767, 32767),
+            (ABS_RX, -32767, 32767),
+            (ABS_RY, -32767, 32767),
+            (ABS_Z, 0, 32767),
+            (ABS_RZ, 0, 32767),
+        ]
+        for code, lo, hi in axes:
+            fcntl_ioctl(self.fd, UI_SET_ABSBIT, code)
+            abs_setup = bytearray(struct.pack("HHiiiiii", code, 0, 0, lo, hi, 16, 128, 0))
+            fcntl_ioctl(self.fd, UI_ABS_SETUP, abs_setup)
+
+        # struct uinput_setup {
+        #     struct input_id { __u16 bustype, vendor, product, version; } id;
         #     char name[80];
-        #     struct { __u16 bustype, vendor, product, version; } id;
         #     __u32 ff_effects_max;
-        #     __s32 absmax[ABS_CNT];   /* ABS_CNT is 64 */
-        # }
+        # } -> 92 bytes (0x5c)
         name = b"Trenchcoat Virtual Gamepad\x00"
-        absmax = b"".join(struct.pack("i", 0x7FFF) for _ in range(64))
-        # The kernel writes the sysfs path back into this buffer, so it has
-        # to be mutable - a bytes object is not.
         payload = bytearray(
-            name.ljust(80, b"\x00")
-            + struct.pack("HHHH", 0x03, 0x0210, 0x0001, 0x0001)
-            + struct.pack("i", 0)
-            + absmax
+            struct.pack("HHHH", 0x03, 0x0210, 0x0001, 0x0001)
+            + name.ljust(80, b"\x00")[:80]
+            + struct.pack("I", 0)
         )
         fcntl_ioctl(self.fd, UI_DEV_SETUP, payload)
         fcntl_ioctl(self.fd, UI_DEV_CREATE)
@@ -148,21 +159,27 @@ def main():
               % (type(e).__name__, e))
         return 1
 
-    # Read the command fifo; the app writes one line per state update.
-    if not os.path.exists(FIFO_PATH):
-        try:
-            os.mkfifo(FIFO_PATH, 0o666)
-        except OSError as e:
-            if e.errno != errno.EEXIST:
-                print("gamepad-helper: cannot create fifo: %s" % e)
-                return 1
+    # Read the command fifo inside app-private /tmp; the app writes one line per update.
+    try:
+        os.unlink(FIFO_PATH)
+    except OSError:
+        pass
+    try:
+        os.mkfifo(FIFO_PATH, 0o600)
+    except OSError as e:
+        if e.errno != errno.EEXIST:
+            print("gamepad-helper: cannot create fifo: %s" % e)
+            pad.close()
+            return 1
 
     print("gamepad-helper: ready")
     sys.stdout.flush()
 
     pressed = set()
     try:
-        with open(FIFO_PATH, "r") as fifo:
+        # Open O_RDWR so writer disconnects do not send EOF and terminate the helper.
+        fifo_fd = os.open(FIFO_PATH, os.O_RDWR)
+        with os.fdopen(fifo_fd, "r") as fifo:
             for line in fifo:
                 line = line.strip()
                 if not line:

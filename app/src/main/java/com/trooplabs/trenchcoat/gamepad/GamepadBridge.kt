@@ -1,69 +1,135 @@
 package com.trooplabs.trenchcoat.gamepad
 
 import android.util.Log
+import com.trooplabs.trenchcoat.linux.LinuxPaths
 import com.trooplabs.trenchcoat.linux.LinuxRuntime
-import com.trooplabs.trenchcoat.linux.Pty
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Bridges the on-screen gamepad to the Linux session.
+ * Bridges the on-screen gamepad to the Linux session via `gamepad-helper.py`.
  *
- * Linux games read controllers through the kernel's uinput/evdev layer, which
- * is not reachable from an unprivileged Android app. Two practical routes
- * exist and both are supported here:
+ * When `/dev/uinput` is accessible to the app, this launches the helper inside
+ * the container and streams state lines directly into the shared `/tmp` FIFO
+ * (`paths.sharedTmpDir/linx-gamepad.fifo`) from a dedicated background thread
+ * — never blocking the UI thread or spawning `proot` per input event.
  *
- *  1. **SDL virtual controller** - the guest runs a tiny helper that creates
- *     an SDL virtual gamepad and feeds it the events we send. This works
- *     without any kernel support and is what most SDL-based games (and
- *     RetroArch / PPSSPP / Dolphin) use.
- *  2. **uinput** - when the device exposes /dev/uinput to the app, the guest
- *     can create a real evdev joystick.
- *
- * The bridge sends a compact event stream over a unix socket inside the
- * container; the guest helper translates it into controller events.
+ * On standard unrooted Android devices where `/dev/uinput` is unavailable,
+ * [start] returns `false` so the gamepad falls back to keyboard mode cleanly.
  */
 class GamepadBridge(
     private val runtime: LinuxRuntime,
-    private val paths: com.trooplabs.trenchcoat.linux.LinuxPaths,
+    private val paths: LinuxPaths,
 ) {
 
     private val running = AtomicBoolean(false)
-    private var pty: Pty? = null
+    @Volatile private var helperProcess: Process? = null
+    private val queue = LinkedBlockingQueue<String>(64)
+    private var writerThread: Thread? = null
+
+    private val fifoFile: File get() = File(paths.sharedTmpDir, "linx-gamepad.fifo")
 
     /**
-     * Start the in-guest helper and begin forwarding events.
-     *
-     * The helper is `/usr/local/lib/linx/gamepad-helper.py`, which is shipped
-     * in the rootfs. If it is unavailable the bridge degrades gracefully and
-     * the on-screen pad still works for UI navigation.
+     * Verify `/dev/uinput` is usable and start the in-guest helper.
+     * Must be called off the main thread.
      */
+    @Synchronized
     fun start(): Boolean {
         if (running.get()) return true
         return try {
-            val res = runtime.shell(
-                "test -f /usr/local/lib/linx/gamepad-helper.py && echo PRESENT || echo MISSING",
-                timeoutSeconds = 30,
+            val check = runtime.shell(
+                "test -f /usr/local/lib/linx/gamepad-helper.py && test -w /dev/uinput && echo READY || echo UNAVAILABLE",
+                timeoutSeconds = 15,
             )
-            if (!res.output.contains("PRESENT")) {
-                Log.w(TAG, "gamepad helper not present in the rootfs")
+            if (!check.output.contains("READY")) {
+                Log.i(TAG, "uinput not available; using keyboard gamepad mode")
+                return false
+            }
+            val proc = runtime.startPersistent(listOf("python3", "/usr/local/lib/linx/gamepad-helper.py"))
+                ?: return false
+            helperProcess = proc
+            // Wait briefly for the helper to create the FIFO (or exit on failure).
+            var ready = false
+            repeat(30) {
+                if (!proc.isAlive) return@repeat
+                if (fifoFile.exists()) {
+                    ready = true
+                    return@repeat
+                }
+                Thread.sleep(100)
+            }
+            if (!ready || !proc.isAlive) {
+                proc.destroyForcibly()
+                helperProcess = null
                 return false
             }
             running.set(true)
+            writerThread = Thread({ writeLoop() }, "gamepad-writer").apply {
+                isDaemon = true
+                start()
+            }
             true
         } catch (e: Exception) {
             Log.e(TAG, "failed to start gamepad bridge", e)
+            stop()
             false
         }
     }
 
     /**
-     * Push the current controller state to the guest.
-     *
-     * @param state the on-screen pad state.
+     * Queue the current controller state for delivery to the guest (non-blocking).
      */
     fun pushState(state: GamepadState) {
         if (!running.get()) return
-        val payload = buildString {
+        val payload = formatPayload(state)
+        // Drop oldest queued frame if writer is behind so inputs stay fresh.
+        while (!queue.offer(payload)) {
+            queue.poll()
+        }
+    }
+
+    private fun writeLoop() {
+        var out: FileOutputStream? = null
+        try {
+            while (running.get()) {
+                val line = queue.poll(500, TimeUnit.MILLISECONDS) ?: continue
+                try {
+                    if (out == null) out = FileOutputStream(fifoFile)
+                    out.write((line + "\n").toByteArray(Charsets.US_ASCII))
+                    out.flush()
+                } catch (e: Exception) {
+                    Log.w(TAG, "gamepad fifo write failed", e)
+                    try { out?.close() } catch (_: Exception) {}
+                    out = null
+                    if (helperProcess?.isAlive != true) {
+                        running.set(false)
+                        break
+                    }
+                }
+            }
+        } catch (_: InterruptedException) {
+        } finally {
+            try { out?.close() } catch (_: Exception) {}
+        }
+    }
+
+    @Synchronized
+    fun stop() {
+        running.set(false)
+        writerThread?.interrupt()
+        writerThread = null
+        queue.clear()
+        try { helperProcess?.destroyForcibly() } catch (_: Exception) {}
+        helperProcess = null
+    }
+
+    companion object {
+        private const val TAG = "GamepadBridge"
+
+        internal fun formatPayload(state: GamepadState): String = buildString {
             append(state.leftX).append(' ')
             append(state.leftY).append(' ')
             append(state.rightX).append(' ')
@@ -72,23 +138,5 @@ class GamepadBridge(
             append(state.rightTrigger).append(' ')
             append(state.pressedButtons().joinToString(","))
         }
-        // The helper polls a fifo, so a single write is enough.
-        try {
-            runtime.shell(
-                "printf '%s\n' ${payload.replace("'", "'\\''")} " +
-                    "> /run/linx-gamepad.fifo 2>/dev/null || true",
-                timeoutSeconds = 15,
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "failed to push gamepad state", e)
-        }
-    }
-
-    fun stop() {
-        running.set(false)
-    }
-
-    companion object {
-        private const val TAG = "GamepadBridge"
     }
 }

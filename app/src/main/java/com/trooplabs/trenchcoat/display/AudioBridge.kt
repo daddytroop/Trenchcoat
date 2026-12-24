@@ -3,7 +3,11 @@ package com.trooplabs.trenchcoat.display
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.net.LocalSocket
+import android.net.LocalSocketAddress
 import android.util.Log
+import java.io.Closeable
+import java.io.File
 import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -12,15 +16,19 @@ import java.net.Socket
  * Plays the container's sound on the phone.
  *
  * PulseAudio inside the container plays into a virtual sound card and
- * streams it as raw PCM on 127.0.0.1:4723 (see linx-audio.sh). This reads
- * that stream and writes it to an [AudioTrack], so Linux applications play
- * through the phone's speaker, headphones or Bluetooth.
+ * streams raw PCM (48 kHz, stereo, 16-bit) over the app-private Unix socket
+ * /tmp/linx-audio.sock (see linx-audio.sh). This reads that stream and writes
+ * it to an [AudioTrack], so Linux applications play through the phone's
+ * speaker, headphones or Bluetooth.
  *
- * The stream never stops: when nothing plays it carries silence. Silence
- * is not passed on, and after a moment the track is paused, so an idle
- * desktop does not keep the phone's audio hardware awake.
+ * The stream never stops: when nothing plays it carries silence. After a
+ * short quiet stretch the track is paused, so an idle desktop does not keep
+ * the phone's audio hardware awake.
  */
-class AudioBridge(private val port: Int = 4723) {
+class AudioBridge(
+    private val port: Int = 4723,
+    private val socketFile: File? = null,
+) {
 
     companion object {
         private const val TAG = "AudioBridge"
@@ -36,7 +44,7 @@ class AudioBridge(private val port: Int = 4723) {
     private var thread: Thread? = null
 
     @Volatile
-    private var socket: Socket? = null
+    private var activeSocket: Closeable? = null
 
     /** Start playing, connecting (and reconnecting) to the stream on its own. */
     @Synchronized
@@ -53,27 +61,57 @@ class AudioBridge(private val port: Int = 4723) {
     fun stop() {
         running = false
         try {
-            socket?.close()
+            activeSocket?.close()
         } catch (_: Exception) {
         }
+        activeSocket = null
+        thread?.interrupt()
         thread = null
+    }
+
+    private fun openStream(): Pair<Closeable, InputStream> {
+        val file = socketFile
+        if (file != null && file.exists()) {
+            val ls = LocalSocket(LocalSocket.SOCKET_STREAM)
+            try {
+                ls.connect(LocalSocketAddress(file.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
+                return ls to ls.inputStream
+            } catch (e: Exception) {
+                try { ls.close() } catch (_: Exception) {}
+                throw e
+            }
+        }
+        val s = Socket()
+        try {
+            s.connect(InetSocketAddress("127.0.0.1", port), 2000)
+            s.tcpNoDelay = true
+            return s to s.getInputStream()
+        } catch (e: Exception) {
+            try { s.close() } catch (_: Exception) {}
+            throw e
+        }
     }
 
     private fun loop() {
         while (running) {
             try {
-                Socket().use { s ->
-                    s.connect(InetSocketAddress("127.0.0.1", port), 2000)
-                    s.tcpNoDelay = true
-                    socket = s
+                val (conn, input) = openStream()
+                conn.use {
+                    activeSocket = it
                     Log.i(TAG, "playing the desktop's sound")
-                    play(s.getInputStream())
+                    play(input)
                 }
             } catch (_: Exception) {
                 // The sound server is not up (yet); try again shortly.
             }
-            socket = null
-            if (running) Thread.sleep(3000)
+            activeSocket = null
+            if (running) {
+                try {
+                    Thread.sleep(3000)
+                } catch (_: InterruptedException) {
+                    if (!running) break
+                }
+            }
         }
     }
 
@@ -111,20 +149,30 @@ class AudioBridge(private val port: Int = 4723) {
                 val total = carry + n
                 // Only whole frames go to the track.
                 val usable = total - total % FRAME_BYTES
-                if (isSilent(buf, usable)) {
-                    silentBytes += usable
-                    if (playing && silentBytes > PAUSE_AFTER_BYTES) {
-                        track.pause()
-                        track.flush()
-                        playing = false
+                if (usable > 0) {
+                    if (isSilent(buf, usable)) {
+                        silentBytes += usable
+                        if (playing) {
+                            if (silentBytes > PAUSE_AFTER_BYTES) {
+                                track.pause()
+                                track.flush()
+                                playing = false
+                            } else {
+                                // Keep feeding silence while playing so AudioTrack does not underrun.
+                                if (track.write(buf, 0, usable) < 0) break
+                            }
+                        }
+                    } else {
+                        silentBytes = 0
+                        if (!playing) {
+                            track.play()
+                            playing = true
+                        }
+                        if (track.write(buf, 0, usable) < 0) {
+                            // E.g. ERROR_DEAD_OBJECT on Bluetooth/output routing change: recreate track.
+                            break
+                        }
                     }
-                } else {
-                    silentBytes = 0
-                    if (!playing) {
-                        track.play()
-                        playing = true
-                    }
-                    track.write(buf, 0, usable)
                 }
                 carry = total - usable
                 if (carry > 0) System.arraycopy(buf, usable, buf, 0, carry)

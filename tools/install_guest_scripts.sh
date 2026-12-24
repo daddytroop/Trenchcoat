@@ -21,7 +21,7 @@ list=$(tr -d '\r' <"$SOURCE" | sed -n '/SCRIPT_TARGETS = mapOf(/,/^    )/p')
 count=0
 while read -r name target; do
   case "$name" in
-    tint2rc | *.xml) mode=0644 ;;
+    tint2rc | 99linx-tidy | linx-shell.sh | *.xml) mode=0644 ;;
     *) mode=0755 ;;
   esac
   install -D -m "$mode" "$TOOLS/$name" "$ROOT/$target"

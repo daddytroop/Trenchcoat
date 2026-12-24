@@ -20,7 +20,22 @@ LINX_BROWSER=1
 LINX_APPS=""
 LINX_FLATHUB=0
 LINX_FLATPAKS=""
-[ -f "$CONF" ] && . "$CONF"
+# Parse setup.conf as plain key=value pairs without executing shell syntax.
+if [ -r "$CONF" ]; then
+  while IFS='=' read -r k v; do
+    v="${v%$'\r'}"
+    case "$v" in
+      \"*\") v="${v#\"}"; v="${v%\"}" ;;
+      \'*\') v="${v#\'}"; v="${v%\'}" ;;
+    esac
+    case "$k" in
+      LINX_BROWSER) LINX_BROWSER="$v" ;;
+      LINX_APPS) LINX_APPS="$v" ;;
+      LINX_FLATHUB) LINX_FLATHUB="$v" ;;
+      LINX_FLATPAKS) LINX_FLATPAKS="$v" ;;
+    esac
+  done <"$CONF"
+fi
 
 TOTAL=1
 [ "$LINX_BROWSER" = 1 ] && TOTAL=$((TOTAL + 1))
@@ -67,9 +82,16 @@ fi
 
 if [ -n "$LINX_APPS" ]; then
   step "Apps"
-  # shellcheck disable=SC2086
-  /usr/local/lib/linx/apt-install.sh $LINX_APPS >/tmp/linx-setup-apps.log 2>&1 ||
-    fail apps /tmp/linx-setup-apps.log
+  APPS_ARR=()
+  for pkg in $LINX_APPS; do
+    if [[ "$pkg" =~ ^[a-z0-9][a-z0-9+.-]+$ ]]; then
+      APPS_ARR+=("$pkg")
+    fi
+  done
+  if [ "${#APPS_ARR[@]}" -gt 0 ]; then
+    /usr/local/lib/linx/apt-install.sh "${APPS_ARR[@]}" >/tmp/linx-setup-apps.log 2>&1 ||
+      fail apps /tmp/linx-setup-apps.log
+  fi
 fi
 
 if [ "$LINX_FLATHUB" = 1 ]; then
@@ -94,15 +116,23 @@ if [ "$LINX_FLATHUB" = 1 ]; then
       # processor does not keep the others out. Flatpak prints how far
       # it is only to a terminal, so it gets one (script).
       : >/tmp/linx-setup-skipped
+      FLATPAKS_ARR=()
       for app in $LINX_FLATPAKS; do
+        if [[ "$app" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+          FLATPAKS_ARR+=("$app")
+        fi
+      done
+      for app in "${FLATPAKS_ARR[@]}"; do
         # Not built for this phone's processor (Thunderbird and OBS are
         # PC-only on Flathub): skipped and said so, not a failed setup.
-        if flatpak remote-info flathub "$app" 2>&1 >/dev/null | grep -qiE "nothing matches|can.t find ref"; then
+        info_err="$(flatpak remote-info flathub -- "$app" 2>&1 >/dev/null)"
+        info_rc=$?
+        if [ "$info_rc" != 0 ] && printf '%s\n' "$info_err" | grep -qiE "nothing matches|can.t find ref"; then
           echo "$app" >>/tmp/linx-setup-skipped
           echo "skipped $app: not on Flathub for $(uname -m)" >>/tmp/linx-setup-flatpaks.log
           continue
         fi
-        COLUMNS=100 script -qfec "flatpak install -y --or-update flathub $app" /dev/null 2>&1 \
+        FLATPAK_APP="$app" COLUMNS=100 script -qfec 'flatpak install -y --or-update flathub -- "$FLATPAK_APP"' /dev/null 2>&1 \
           | tee -a /tmp/linx-setup-flatpaks.log | tr '\r' '\n' \
           | grep --line-buffered -o '[0-9]\+%' | sed -u 's/^/flatpak:/' >>"$LINX_APT_STATUS"
         [ "${PIPESTATUS[0]}" = 0 ] || fail "flatpak:$app" /tmp/linx-setup-flatpaks.log
@@ -110,8 +140,8 @@ if [ "$LINX_FLATHUB" = 1 ]; then
       # Run each once, doing nothing: Flatpak builds the app's library
       # cache (~/.var/app/<id>/.ld.so) the first time, so the first real
       # start is quicker. Not a failure if one will not run here.
-      for app in $LINX_FLATPAKS; do
-        timeout 300 flatpak run --command=true "$app" >>/tmp/linx-setup-flatpaks.log 2>&1 || true
+      for app in "${FLATPAKS_ARR[@]}"; do
+        timeout 300 flatpak run --command=true -- "$app" >>/tmp/linx-setup-flatpaks.log 2>&1 || true
       done
     fi
   fi

@@ -414,12 +414,19 @@ private fun WindowRow(window: LinuxWindow, onOpen: () -> Unit, onClose: () -> Un
     }
 }
 
+private val windowIconCache = android.util.LruCache<String, ImageBitmap>(64)
+
 /** A window's own icon, or its app's first letter. */
 @Composable
 internal fun WindowIcon(window: LinuxWindow, size: Dp) {
-    val picture by produceState<ImageBitmap?>(null, window.icon) {
-        value = window.icon?.let { file ->
-            withContext(Dispatchers.IO) { BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() }
+    val path = window.icon?.absolutePath
+    val picture by produceState<ImageBitmap?>(path?.let { windowIconCache.get(it) }, path) {
+        if (path == null) {
+            value = null
+        } else {
+            value = windowIconCache.get(path) ?: withContext(Dispatchers.IO) {
+                BitmapFactory.decodeFile(path)?.asImageBitmap()?.also { windowIconCache.put(path, it) }
+            }
         }
     }
     picture?.let {

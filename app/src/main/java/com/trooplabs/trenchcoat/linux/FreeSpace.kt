@@ -49,10 +49,14 @@ object FreeSpace {
 
     /** The size of an asset stored as it is, and its size once unpacked. */
     fun sizes(context: Context, asset: String): Pair<Long, Long> = context.assets.openFd(asset).use { fd ->
+        if (fd.length < 4L) return@use fd.length to fd.length
         val tail = ByteArray(4)
+        val buf = java.nio.ByteBuffer.wrap(tail)
         FileInputStream(fd.fileDescriptor).channel.let { channel ->
             channel.position(fd.startOffset + fd.length - 4)
-            channel.read(java.nio.ByteBuffer.wrap(tail))
+            while (buf.hasRemaining()) {
+                if (channel.read(buf) <= 0) break
+            }
         }
         fd.length to gzipSize(tail)
     }

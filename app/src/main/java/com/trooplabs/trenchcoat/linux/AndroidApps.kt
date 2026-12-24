@@ -25,6 +25,14 @@ object AndroidApps {
     /** What was written last: one "package version" line per app. */
     private const val STAMP = "usr/local/share/linx/android/.apps"
 
+    private val VALID_PKG = Regex("^[A-Za-z0-9_.]+$")
+    private val CONTROL_CHARS = Regex("[\\r\\n\\u0000-\\u001F\\u007F]")
+
+    internal fun sanitizeDesktopValue(value: String): String =
+        value.replace(CONTROL_CHARS, " ").trim()
+
+    internal fun isValidPackageName(pkg: String): Boolean = VALID_PKG.matches(pkg)
+
     /**
      * [linuxNames]: the Linux apps' names, so a phone app with the same
      * name ("Files") is told apart as "Files (phone)".
@@ -33,7 +41,7 @@ object AndroidApps {
         val pm = context.packageManager
         val launchers = pm.queryIntentActivities(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0,
-        ).filter { it.activityInfo.packageName != context.packageName }
+        ).filter { it.activityInfo.packageName != context.packageName && isValidPackageName(it.activityInfo.packageName) }
             .distinctBy { it.activityInfo.packageName }
         val stamp = launchers.map { info ->
             val pkg = info.activityInfo.packageName
@@ -55,7 +63,7 @@ object AndroidApps {
             val name = entryName(pkg)
             keep += name
             try {
-                val label = phoneLabel(info.loadLabel(pm).toString().replace('\n', ' ').trim().ifBlank { pkg }, linuxNames)
+                val label = phoneLabel(sanitizeDesktopValue(info.loadLabel(pm).toString()).ifBlank { pkg }, linuxNames)
                 val icon = File(icons, "$pkg.png")
                 icon.outputStream().use { out ->
                     bitmap(info.loadIcon(pm)).compress(Bitmap.CompressFormat.PNG, 100, out)
@@ -78,15 +86,20 @@ object AndroidApps {
     internal fun phoneLabel(label: String, linuxNames: Set<String>): String =
         if (linuxNames.any { it.equals(label, ignoreCase = true) }) "$label (phone)" else label
 
-    internal fun desktopEntry(label: String, pkg: String, icon: String) = buildString {
-        append("[Desktop Entry]\n")
-        append("Type=Application\n")
-        append("Name=").append(label).append('\n')
-        append("Comment=Android app\n")
-        append("Exec=/usr/local/bin/linx-phone app ").append(pkg).append('\n')
-        append("Icon=").append(icon).append('\n')
-        append("Categories=X-Android;\n")
-        append("X-Linx-Android=true\n")
+    internal fun desktopEntry(label: String, pkg: String, icon: String): String {
+        require(isValidPackageName(pkg)) { "invalid package name: $pkg" }
+        val safeLabel = sanitizeDesktopValue(label).ifBlank { pkg }
+        val safeIcon = sanitizeDesktopValue(icon)
+        return buildString {
+            append("[Desktop Entry]\n")
+            append("Type=Application\n")
+            append("Name=").append(safeLabel).append('\n')
+            append("Comment=Android app\n")
+            append("Exec=/usr/local/bin/linx-phone app ").append(pkg).append('\n')
+            append("Icon=").append(safeIcon).append('\n')
+            append("Categories=X-Android;\n")
+            append("X-Linx-Android=true\n")
+        }
     }
 
     /** A "Phone apps" folder in the menu for the X-Android category. */

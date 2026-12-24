@@ -304,10 +304,14 @@ for f in sorted(os.listdir(archives)):
         order.append(key); added += 1
     index[key] = st
 
-    tar = subprocess.run(["tar", "-tf", p], capture_output=True, text=True)
-    with open(os.path.join(info_dir, pkg + ".list"), "w") as lf:
-        for line in tar.stdout.splitlines():
-            lf.write(line.lstrip("./") + "\n")
+    fsys = subprocess.run(["dpkg-deb", "--fsys-tarfile", p], capture_output=True, check=True)
+    with tarfile.open(fileobj=io.BytesIO(fsys.stdout)) as tf, \
+            open(os.path.join(info_dir, pkg + ".list"), "w") as lf:
+        lf.write("/.\n")
+        for m in tf.getmembers():
+            rel = m.name.lstrip("./").rstrip("/")
+            if rel:
+                lf.write("/" + rel + "\n")
 
 with open(status_path, "w") as out:
     for key in order:
@@ -387,11 +391,10 @@ cat > "$WORK/usr/local/libexec/bwrap-linx" <<'BW'
 # Many Android kernels forbid unprivileged user namespaces, which bubblewrap
 # needs for its sandbox. Retry with --unshare-user-try instead of failing.
 if /usr/bin/bwrap "$@"; then exit 0; fi
-args=(); skip=0
+args=()
 for a in "$@"; do
-  if [ "$skip" = 1 ]; then skip=0; continue; fi
   case "$a" in
-    --unshare-user) skip=1; args+=("--unshare-user-try") ;;
+    --unshare-user) args+=("--unshare-user-try") ;;
     *) args+=("$a") ;;
   esac
 done
@@ -430,10 +433,10 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # remotes" prints "flathub<TAB>system", so the name is matched at the start
 # of the line rather than as the whole line.
 if ! flatpak remotes 2>/dev/null | grep -q '^flathub'; then
-  if flatpak remote-add --if-not-exists --from flathub \
+  if [ -s /usr/local/share/linx/flathub.flatpakrepo ] && flatpak remote-add --if-not-exists --from flathub \
        /usr/local/share/linx/flathub.flatpakrepo; then
     echo "FLATPAK_REMOTE_ADDED"
-  elif flatpak remote-add --if-not-exists --no-gpg-verify flathub \
+  elif flatpak remote-add --if-not-exists --from flathub \
        https://dl.flathub.org/repo/flathub.flatpakrepo; then
     echo "FLATPAK_REMOTE_ADDED_ONLINE"
   else
@@ -555,8 +558,14 @@ fi
 
 cat > "$WORK/usr/local/lib/linx/display-stop.sh" <<'DX'
 #!/bin/bash
-# Stop the X display started by display-start.sh.
+# Stop the X display and desktop session started by display-start.sh.
 DISPLAY_NUM="${LINX_DISPLAY:-98}"
+pkill -x xfwm4 2>/dev/null
+pkill -x xfce4-panel 2>/dev/null
+pkill -x xfdesktop 2>/dev/null
+pkill -x xfsettingsd 2>/dev/null
+pkill -f "linx-windows.py" 2>/dev/null
+pkill -f "linx-notify.py" 2>/dev/null
 pkill -f "Xvfb :$DISPLAY_NUM" 2>/dev/null
 pkill -f "Xvnc :$DISPLAY_NUM" 2>/dev/null
 pkill -f "Xtigervnc :$DISPLAY_NUM" 2>/dev/null
@@ -564,8 +573,7 @@ pkill -f "x11vnc -rfbport" 2>/dev/null
 pkill -f "openbox" 2>/dev/null
 pkill -f "tint2" 2>/dev/null
 pkill -f "feh --no-fehbg" 2>/dev/null
-rm -f "/tmp/.X${DISPLAY_NUM}-lock" 2>/dev/null
-rm -f "/tmp/.X11-unix/X${DISPLAY_NUM}" 2>/dev/null
+rm -f "/tmp/.X${DISPLAY_NUM}-lock" "/tmp/.X11-unix/X${DISPLAY_NUM}" "/tmp/linx-vnc.sock" 2>/dev/null
 echo "DISPLAY_STOPPED"
 DX
 chmod +x "$WORK/usr/local/lib/linx/display-stop.sh"
@@ -600,7 +608,8 @@ check usr/local/lib/linx/display-start.sh
 check usr/local/lib/linx/desktop-start.sh
 check usr/local/lib/linx/display-stop.sh
 check usr/local/lib/linx/gamepad-helper.py
-check usr/local/share/linx/flathub.flatpakrepo
+check_nonempty() { if [ -s "$WORK/$1" ]; then echo "  OK   $1"; else echo "  FAIL $1 (missing or empty)"; FAIL=1; fi; }
+check_nonempty usr/local/share/linx/flathub.flatpakrepo
 check usr/bin/xdpyinfo
 check usr/bin/xdotool
 check usr/bin/x11vnc

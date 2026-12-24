@@ -165,6 +165,7 @@ object AppUpdate {
         }
     }
 
+    @android.annotation.SuppressLint("MissingPermission")
     private fun notify(context: Context, release: Release) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             context.getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -243,7 +244,9 @@ object AppUpdate {
                                     val f = done.toFloat() / total
                                     if (f - shown >= 0.01f) {
                                         shown = f
-                                        state = State.Downloading(release, f)
+                                        withContext(Dispatchers.Main) {
+                                            state = State.Downloading(release, f)
+                                        }
                                     }
                                 }
                             }
@@ -256,10 +259,15 @@ object AppUpdate {
                 val status = Intent(ACTION_STATUS).setPackage(app.packageName).setClass(app, Receiver::class.java)
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
-                state = State.Installing(release)
+                withContext(Dispatchers.Main) {
+                    state = State.Installing(release)
+                }
                 session.commit(PendingIntent.getBroadcast(app, id, status, flags).intentSender)
                 session.close()
                 null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                try { session?.abandon() } catch (_: Exception) {}
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "the update did not download", e)
                 try {
@@ -277,6 +285,7 @@ object AppUpdate {
      * notification says it is done and opens it.
      */
     class Updated : BroadcastReceiver() {
+        @android.annotation.SuppressLint("MissingPermission")
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -306,6 +315,7 @@ object AppUpdate {
 
     /** Android's answers about the install. */
     class Receiver : BroadcastReceiver() {
+        @android.annotation.SuppressLint("MissingPermission")
         override fun onReceive(context: Context, intent: Intent) {
             val release = (state as? State.Installing)?.release
             when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
