@@ -1,10 +1,12 @@
 package com.trooplabs.trenchcoat.ui
 
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
+import java.io.IOException
 
 /**
  * Something shared to Trenchcoat from another Android app ("Open in Trenchcoat"
@@ -12,15 +14,22 @@ import java.io.File
  */
 data class SharedIn(val uris: List<Uri>, val text: String?) {
     companion object {
+        /** Minimum free space kept on internal storage when copying shared files. */
+        private const val MIN_FREE_MARGIN_BYTES = 256L * 1024 * 1024
+
+        /** Only content:// URIs are accepted; file:// URIs would read our own private data. */
+        internal fun isAllowedScheme(scheme: String?): Boolean =
+            scheme.equals(ContentResolver.SCHEME_CONTENT, ignoreCase = true)
+
         /** What [intent] shares, or null when it is not a share. */
         fun from(intent: Intent?): SharedIn? {
             intent ?: return null
             val uris = when (intent.action) {
                 Intent.ACTION_SEND -> listOfNotNull(stream(intent))
                 Intent.ACTION_SEND_MULTIPLE -> streams(intent)
-                Intent.ACTION_VIEW -> listOfNotNull(intent.data?.takeIf { it.scheme == "content" || it.scheme == "file" })
+                Intent.ACTION_VIEW -> listOfNotNull(intent.data)
                 else -> return null
-            }
+            }.filter { isAllowedScheme(it.scheme) }
             val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
             return if (uris.isEmpty() && text == null) null else SharedIn(uris, text)
         }
@@ -47,11 +56,24 @@ data class SharedIn(val uris: List<Uri>, val text: String?) {
         dir.mkdirs()
         val out = mutableListOf<String>()
         for (uri in uris) {
+            if (!isAllowedScheme(uri.scheme)) continue
             val name = safeName(displayName(context, uri) ?: uri.lastPathSegment ?: "shared")
             val dest = unique(dir, name)
             try {
+                val maxBytes = (dir.usableSpace - MIN_FREE_MARGIN_BYTES).coerceAtLeast(0L)
+                if (maxBytes <= 0L) continue
                 context.contentResolver.openInputStream(uri)?.use { input ->
-                    dest.outputStream().use { input.copyTo(it) }
+                    dest.outputStream().use { fos ->
+                        val buf = ByteArray(64 * 1024)
+                        var written = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            written += n
+                            if (written > maxBytes) throw IOException("Not enough free space")
+                            fos.write(buf, 0, n)
+                        }
+                    }
                 } ?: continue
                 out += "/root/$SHARED_FOLDER/${dest.name}"
             } catch (_: Exception) {
@@ -90,6 +112,9 @@ data class SharedIn(val uris: List<Uri>, val text: String?) {
 /** The folder in the Linux home where shared files land. */
 const val SHARED_FOLDER = "From phone"
 
-/** A file name that is safe in Linux: no slashes, nothing hidden. */
+/** A file name that is safe in Linux: no slashes, control chars, or leading dots. */
 internal fun safeName(name: String): String =
-    name.replace('/', '_').replace('\u0000', '_').trimStart('.').ifBlank { "shared" }.take(200)
+    name.replace(Regex("[/\\\\\\u0000-\\u001F\\u007F]"), "_")
+        .trimStart('.')
+        .ifBlank { "shared" }
+        .take(200)

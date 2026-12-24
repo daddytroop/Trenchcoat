@@ -40,7 +40,10 @@ bash "$HERE/fetch_proot.sh"
 
 # ---------------------------------------------------------------- apk
 say "Building the APKs"
-if command -v gradle >/dev/null 2>&1; then
+cd "$PROJECT"
+if [ -x ./gradlew ]; then
+  GRADLE=./gradlew
+elif command -v gradle >/dev/null 2>&1; then
   GRADLE=gradle
 elif [ -n "${GRADLE_BIN:-}" ]; then
   GRADLE="$GRADLE_BIN"
@@ -49,17 +52,16 @@ else
   exit 1
 fi
 
-cd "$PROJECT"
 if [ -f keystore/release.jks ]; then
   "$GRADLE" :app:assembleRelease
 else
   echo "No release keystore yet - building the debug APK instead."
   echo "Create one with:"
-  echo "  keytool -genkeypair -v -keystore keystore/release.jks -storepass ubuntu \\"
-  echo "          -keypass ubuntu -alias ubuntu -keyalg RSA -keysize 4096 -validity 10000"
+  echo "  keytool -genkeypair -v -keystore keystore/release.jks \\"
+  echo "          -alias trenchcoat -keyalg RSA -keysize 4096 -validity 10000"
   "$GRADLE" :app:assembleDebug
 fi
 
 say "Done"
 echo "APKs:"
-find "$PROJECT" "$HOME/AppData/Local/Trenchcoat/build" -name "*.apk" 2>/dev/null | head -10 || true
+find "$PROJECT" "$HOME/AppData/Local/Trenchcoat/build" "$HOME/.cache/Trenchcoat/build" -name "*.apk" 2>/dev/null | head -10 || true

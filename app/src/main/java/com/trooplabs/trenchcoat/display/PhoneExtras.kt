@@ -228,7 +228,13 @@ object PhoneControls {
                 resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                 return true
             } ?: return false
-            resolver.openOutputStream(uri)?.use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) } ?: return false
+            val written = resolver.openOutputStream(uri)?.use {
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+            } ?: false
+            if (!written) {
+                try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+                return false
+            }
             true
         } catch (e: Exception) {
             Log.w(TAG, "screenshot", e)
@@ -263,14 +269,33 @@ object PhoneControls {
                 cancellationSignal: android.os.CancellationSignal?,
                 callback: WriteResultCallback,
             ) {
-                try {
-                    file.inputStream().use { input ->
-                        java.io.FileOutputStream(destination.fileDescriptor).use { input.copyTo(it) }
+                Thread({
+                    try {
+                        if (cancellationSignal?.isCanceled == true) {
+                            callback.onWriteCancelled()
+                            return@Thread
+                        }
+                        file.inputStream().use { input ->
+                            java.io.FileOutputStream(destination.fileDescriptor).use { out ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    if (cancellationSignal?.isCanceled == true) {
+                                        callback.onWriteCancelled()
+                                        return@Thread
+                                    }
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    out.write(buf, 0, n)
+                                }
+                            }
+                        }
+                        callback.onWriteFinished(arrayOf(android.print.PageRange.ALL_PAGES))
+                    } catch (e: Exception) {
+                        callback.onWriteFailed(e.message)
+                    } finally {
+                        try { destination.close() } catch (_: Exception) {}
                     }
-                    callback.onWriteFinished(arrayOf(android.print.PageRange.ALL_PAGES))
-                } catch (e: Exception) {
-                    callback.onWriteFailed(e.message)
-                }
+                }, "linx-print-write").apply { isDaemon = true; start() }
             }
         }
         manager.print(file.nameWithoutExtension, adapter, null)
@@ -361,22 +386,34 @@ fun BoxScope.QuickSettingsPanel(
     val context = LocalContext.current
     // Re-read the phone's switches after each change (they settle in a moment).
     var tick by remember { mutableIntStateOf(0) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     fun later() {
-        Handler(Looper.getMainLooper()).postDelayed({ tick++ }, 900)
+        mainHandler.postDelayed({ tick++ }, 900)
     }
+    val hasTorch = remember { PhoneControls.hasTorch(context) }
     var torch by remember { mutableStateOf(false) }
     DisposableEffect(Unit) {
         val cm = context.getSystemService(CameraManager::class.java)
+        val mainTorchId = try {
+            cm?.cameraIdList?.firstOrNull { id ->
+                val c = cm.getCameraCharacteristics(id)
+                c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                    c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+            }
+        } catch (_: Exception) {
+            null
+        }
         val callback = object : CameraManager.TorchCallback() {
             override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
-                torch = enabled
+                if (mainTorchId == null || cameraId == mainTorchId) torch = enabled
             }
         }
         try {
-            cm?.registerTorchCallback(callback, Handler(Looper.getMainLooper()))
+            cm?.registerTorchCallback(callback, mainHandler)
         } catch (_: Exception) {
         }
         onDispose {
+            mainHandler.removeCallbacksAndMessages(null)
             try {
                 cm?.unregisterTorchCallback(callback)
             } catch (_: Exception) {
@@ -451,7 +488,9 @@ fun BoxScope.QuickSettingsPanel(
                 Tile(Icons.Default.Bluetooth, "Bluetooth", bluetooth, Modifier.weight(1f), onLong = {
                     PhoneControls.openSettings(context, Settings.ACTION_BLUETOOTH_SETTINGS)
                 }) { PhoneControls.setBluetooth(context, !bluetooth); later() }
-                Tile(Icons.Default.FlashlightOn, "Torch", torch, Modifier.weight(1f)) { PhoneControls.setTorch(context, !torch) }
+                if (hasTorch) {
+                    Tile(Icons.Default.FlashlightOn, "Torch", torch, Modifier.weight(1f)) { PhoneControls.setTorch(context, !torch) }
+                }
             }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -512,7 +551,7 @@ fun BoxScope.QuickSettingsPanel(
 }
 
 private fun systemBrightness(context: Context): Float = try {
-    Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
+    (Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f).coerceIn(0.02f, 1f)
 } catch (_: Exception) {
     0.5f
 }

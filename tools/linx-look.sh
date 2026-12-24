@@ -19,10 +19,23 @@ command -v xfconf-query >/dev/null 2>&1 || exit 0
 set_xsettings() { xfconf-query -c xsettings -p "$1" -n -t "$2" -s "$3"; }
 
 # Light or dark, and the accent colour, as chosen when the app was set up
-# (onboarding writes /etc/linx/setup.conf).
+# (onboarding writes /etc/linx/setup.conf). Parse without sourcing.
 LINX_DARK=0
 LINX_ACCENT=orange
-[ -f /etc/linx/setup.conf ] && . /etc/linx/setup.conf
+if [ -r /etc/linx/setup.conf ]; then
+  while IFS='=' read -r k v; do
+    v="${v%$'\r'}"
+    case "$v" in
+      \"*\") v="${v#\"}"; v="${v%\"}" ;;
+      \'*\') v="${v#\'}"; v="${v%\'}" ;;
+    esac
+    case "$k" in
+      LINX_DARK) LINX_DARK="$v" ;;
+      LINX_ACCENT) LINX_ACCENT="$v" ;;
+      LINX_WALLPAPER) LINX_WALLPAPER="$v" ;;
+    esac
+  done </etc/linx/setup.conf
+fi
 case "$LINX_ACCENT" in
   red) HEX=DA3450 ;; magenta) HEX=B34CB3 ;; purple) HEX=7764D8 ;;
   blue) HEX=0073E5 ;; prussiangreen) HEX=308280 ;; sage) HEX=657B69 ;;

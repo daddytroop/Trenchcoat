@@ -30,12 +30,15 @@
 
 static int pty_slave_name(int master, char *buf, size_t len) {
     if (ptsname_r(master, buf, len) != 0) {
-        char *p = ptsname(master);
-        if (p == NULL) return -1;
-        strncpy(buf, p, len - 1);
-        buf[len - 1] = '\0';
+        return -1;
     }
     return 0;
+}
+
+static void free_string_array(char **arr, jsize count) {
+    if (!arr) return;
+    for (jsize i = 0; i < count; i++) free(arr[i]);
+    free(arr);
 }
 
 /*
@@ -52,8 +55,12 @@ Java_com_trooplabs_trenchcoat_linux_Pty_nativeSpawn(JNIEnv *env, jobject thiz,
                                              jintArray winsize,
                                              jintArray pidOut) {
     (void) thiz;
+    if (argv == nullptr || envp == nullptr) return -1;
+    jsize argc = env->GetArrayLength(argv);
+    jsize envc = env->GetArrayLength(envp);
+    if (argc <= 0) return -1;
 
-    int master = open("/dev/ptmx", O_RDWR | O_NOCTTY);
+    int master = open("/dev/ptmx", O_RDWR | O_NOCTTY | O_CLOEXEC);
     if (master < 0) {
         LOGE("open(/dev/ptmx) failed: %s", strerror(errno));
         return -1;
@@ -71,7 +78,7 @@ Java_com_trooplabs_trenchcoat_linux_Pty_nativeSpawn(JNIEnv *env, jobject thiz,
 
     char slave_name[128];
     if (pty_slave_name(master, slave_name, sizeof(slave_name)) < 0) {
-        LOGE("ptsname failed: %s", strerror(errno));
+        LOGE("ptsname_r failed: %s", strerror(errno));
         close(master);
         return -1;
     }
@@ -91,18 +98,15 @@ Java_com_trooplabs_trenchcoat_linux_Pty_nativeSpawn(JNIEnv *env, jobject thiz,
         }
     }
 
-    int slave = open(slave_name, O_RDWR);
+    int slave = open(slave_name, O_RDWR | O_NOCTTY);
     if (slave < 0) {
         LOGE("open(slave %s) failed: %s", slave_name, strerror(errno));
         close(master);
         return -1;
     }
 
-    jsize argc = env->GetArrayLength(argv);
-    jsize envc = env->GetArrayLength(envp);
-
-    char **cargv = (char **) calloc(argc + 1, sizeof(char *));
-    char **cenvp = (char **) calloc(envc + 1, sizeof(char *));
+    char **cargv = (char **) calloc((size_t) argc + 1, sizeof(char *));
+    char **cenvp = (char **) calloc((size_t) envc + 1, sizeof(char *));
     if (!cargv || !cenvp) {
         free(cargv); free(cenvp);
         close(master); close(slave);
@@ -111,15 +115,50 @@ Java_com_trooplabs_trenchcoat_linux_Pty_nativeSpawn(JNIEnv *env, jobject thiz,
 
     for (jsize i = 0; i < argc; i++) {
         jstring s = (jstring) env->GetObjectArrayElement(argv, i);
+        if (s == nullptr) {
+            free_string_array(cargv, argc);
+            free_string_array(cenvp, envc);
+            close(master); close(slave);
+            return -1;
+        }
         const char *c = env->GetStringUTFChars(s, nullptr);
+        if (c == nullptr) {
+            env->DeleteLocalRef(s);
+            free_string_array(cargv, argc);
+            free_string_array(cenvp, envc);
+            close(master); close(slave);
+            return -1;
+        }
         cargv[i] = strdup(c);
         env->ReleaseStringUTFChars(s, c);
+        env->DeleteLocalRef(s);
+        if (cargv[i] == nullptr) {
+            free_string_array(cargv, argc);
+            free_string_array(cenvp, envc);
+            close(master); close(slave);
+            return -1;
+        }
     }
     for (jsize i = 0; i < envc; i++) {
         jstring s = (jstring) env->GetObjectArrayElement(envp, i);
+        if (s == nullptr) continue;
         const char *c = env->GetStringUTFChars(s, nullptr);
+        if (c == nullptr) {
+            env->DeleteLocalRef(s);
+            free_string_array(cargv, argc);
+            free_string_array(cenvp, envc);
+            close(master); close(slave);
+            return -1;
+        }
         cenvp[i] = strdup(c);
         env->ReleaseStringUTFChars(s, c);
+        env->DeleteLocalRef(s);
+        if (cenvp[i] == nullptr) {
+            free_string_array(cargv, argc);
+            free_string_array(cenvp, envc);
+            close(master); close(slave);
+            return -1;
+        }
     }
 
     const char *cwd = nullptr;
@@ -127,17 +166,21 @@ Java_com_trooplabs_trenchcoat_linux_Pty_nativeSpawn(JNIEnv *env, jobject thiz,
         cwd = env->GetStringUTFChars(workdir, nullptr);
     }
 
+    long max_fd = sysconf(_SC_OPEN_MAX);
+    if (max_fd < 0 || max_fd > 4096) max_fd = 1024;
+
     pid_t pid = fork();
     if (pid < 0) {
         LOGE("fork failed: %s", strerror(errno));
-        free(cargv); free(cenvp);
         if (cwd) env->ReleaseStringUTFChars(workdir, cwd);
+        free_string_array(cargv, argc);
+        free_string_array(cenvp, envc);
         close(master); close(slave);
         return -1;
     }
 
     if (pid == 0) {
-        /* ---------------- child ---------------- */
+        /* ---------------- child (async-signal-safe calls only) ---------------- */
         close(master);
 
         /* New session so the slave can become the controlling terminal. */
@@ -149,6 +192,11 @@ Java_com_trooplabs_trenchcoat_linux_Pty_nativeSpawn(JNIEnv *env, jobject thiz,
         if (dup2(slave, STDOUT_FILENO) < 0) _exit(127);
         if (dup2(slave, STDERR_FILENO) < 0) _exit(127);
         if (slave > STDERR_FILENO) close(slave);
+
+        /* Close inherited JVM/ART file descriptors so they do not leak into the guest. */
+        for (int fd = STDERR_FILENO + 1; fd < (int) max_fd; fd++) {
+            close(fd);
+        }
 
         /* Restore default signal dispositions and unblock everything. */
         signal(SIGPIPE, SIG_DFL);
@@ -162,16 +210,14 @@ Java_com_trooplabs_trenchcoat_linux_Pty_nativeSpawn(JNIEnv *env, jobject thiz,
         }
 
         execve(cargv[0], cargv, cenvp);
-        LOGE("execve(%s) failed: %s", cargv[0], strerror(errno));
         _exit(127);
     }
 
     /* ---------------- parent ---------------- */
     close(slave);
     if (cwd) env->ReleaseStringUTFChars(workdir, cwd);
-    for (jsize i = 0; i < argc; i++) free(cargv[i]);
-    for (jsize i = 0; i < envc; i++) free(cenvp[i]);
-    free(cargv); free(cenvp);
+    free_string_array(cargv, argc);
+    free_string_array(cenvp, envc);
 
     if (pidOut != nullptr && env->GetArrayLength(pidOut) > 0) {
         jint p = (jint) pid;
@@ -186,19 +232,26 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_trooplabs_trenchcoat_linux_Pty_nativeWaitPid(JNIEnv *env, jobject thiz, jint pid) {
     (void) env; (void) thiz;
     int status = 0;
-    if (waitpid((pid_t) pid, &status, 0) < 0) return -1;
+    pid_t r;
+    do {
+        r = waitpid((pid_t) pid, &status, 0);
+    } while (r < 0 && errno == EINTR);
+    if (r < 0) return -1;
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
     return status;
 }
 
-/* Non-blocking check: 0 = still running, >0 = exit status, -1 = error. */
+/* Non-blocking check: -2 = still running, >=0 = exit status, -1 = error. */
 extern "C" JNIEXPORT jint JNICALL
 Java_com_trooplabs_trenchcoat_linux_Pty_nativeTryWait(JNIEnv *env, jobject thiz, jint pid) {
     (void) env; (void) thiz;
     int status = 0;
-    pid_t r = waitpid((pid_t) pid, &status, WNOHANG);
-    if (r == 0) return 0;
+    pid_t r;
+    do {
+        r = waitpid((pid_t) pid, &status, WNOHANG);
+    } while (r < 0 && errno == EINTR);
+    if (r == 0) return -2;
     if (r < 0) return -1;
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);

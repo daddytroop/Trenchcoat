@@ -72,7 +72,7 @@ class RootfsInstaller(
                 FreeSpace.require(context, context.filesDir, FreeSpace.needed(total, unpacked))
 
                 // 2. copy the rootfs out of the APK
-                copyAssetToCache(assetName, archive) { copied, size ->
+                copyAssetToCache(assetName, archive, total) { copied, size ->
                     onProgress(Progress(Progress.Phase.PREPARING, copied, size, "Unpacking Ubuntu 26.04…"))
                 }
 
@@ -143,6 +143,8 @@ class RootfsInstaller(
             paths.markInstalled()
             onProgress(Progress(Progress.Phase.DONE, total, total, "Ubuntu 26.04 is ready"))
             Result.success(Unit)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (thrown: Exception) {
             Log.e(TAG, "install failed", thrown)
             paths.appendInstallLog("install failed: ${thrown.message}")
@@ -226,24 +228,25 @@ class RootfsInstaller(
     private fun copyAssetToCache(
         assetName: String,
         out: File,
+        knownTotal: Long,
         onProgress: (Long, Long) -> Unit,
     ): Long {
-        val asset = context.assets.open(assetName)
-        val total = asset.available().toLong()
         var copied = 0L
-        FileOutputStream(out).use { fos ->
-            val buf = ByteArray(256 * 1024)
-            while (true) {
-                val n = asset.read(buf)
-                if (n <= 0) break
-                fos.write(buf, 0, n)
-                copied += n
-                onProgress(copied, total)
+        context.assets.open(assetName).use { asset ->
+            val total = if (knownTotal > 0L) knownTotal else asset.available().toLong()
+            FileOutputStream(out).use { fos ->
+                val buf = ByteArray(256 * 1024)
+                while (true) {
+                    val n = asset.read(buf)
+                    if (n <= 0) break
+                    fos.write(buf, 0, n)
+                    copied += n
+                    onProgress(copied, total)
+                }
+                fos.flush()
             }
-            fos.flush()
+            return total
         }
-        asset.close()
-        return total
     }
 
     companion object {

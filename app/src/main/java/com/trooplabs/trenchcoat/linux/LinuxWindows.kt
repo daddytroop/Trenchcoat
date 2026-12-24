@@ -64,7 +64,9 @@ object LinuxWindows {
                 id = w.getLong("id"),
                 app = w.optString("app"),
                 title = w.optString("title"),
-                icon = w.optString("icon").takeIf { it.isNotEmpty() && '/' !in it }?.let { File(tmp, "linx-icons/$it") },
+                icon = w.optString("icon")
+                    .takeIf { it.isNotEmpty() && '/' !in it && it != "." && it != ".." }
+                    ?.let { File(tmp, "linx-icons/$it") },
                 active = w.optBoolean("active"),
             )
         }

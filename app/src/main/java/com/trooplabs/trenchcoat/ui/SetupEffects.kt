@@ -189,11 +189,12 @@ fun AnimatedLogo(size: Dp, accent: Color, spinning: Boolean = true) {
     }
     val loop = rememberInfiniteTransition(label = "logo")
     val turn by loop.animateFloat(0f, 360f, infiniteRepeatable(tween(2600, easing = LinearEasing)), label = "turn")
-    val breathe by loop.animateFloat(
+    val animatedBreathe by loop.animateFloat(
         0.85f, 1.12f,
         infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "breathe",
     )
+    val breathe = if (reduced) 1f else animatedBreathe
     Box(
         Modifier.size(size * 1.9f).graphicsLayer {
             scaleX = landing.value
@@ -295,6 +296,7 @@ fun Confetti(accent: Color, modifier: Modifier = Modifier) {
 /** A light sweeping across, for the main button. */
 @Composable
 fun shimmerOffset(): Float {
+    if (reducedMotion()) return -1f
     val loop = rememberInfiniteTransition(label = "shimmer")
     val x by loop.animateFloat(
         -1f, 2f,

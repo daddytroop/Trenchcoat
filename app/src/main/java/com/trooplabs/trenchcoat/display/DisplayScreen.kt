@@ -191,15 +191,18 @@ fun DesktopSurface(
             return@BoxWithConstraints
         }
 
+        if (canvasW <= 0 || canvasH <= 0) return@BoxWithConstraints
+
         // Fit the framebuffer into the space that is actually available,
         // centred, and keep the mapping so input lands on the right pixel.
         // After a resize the two shapes match and the picture fills it.
         val boxW = canvasW.toFloat()
         val boxH = canvasH.toFloat()
-        val scale = minOf(boxW / bmp.width, boxH / bmp.height)
+        val scale = minOf(boxW / bmp.width, boxH / bmp.height).coerceAtLeast(0.001f)
         val dstW = (bmp.width * scale).toInt()
         val dstH = (bmp.height * scale).toInt()
         val origin = Offset((boxW - dstW) / 2f, (boxH - dstH) / 2f)
+        val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
 
         fun fbX(p: Offset) = ((p.x - origin.x) / scale).toInt().coerceIn(0, bmp.width - 1)
         fun fbY(p: Offset) = ((p.y - origin.y) / scale).toInt().coerceIn(0, bmp.height - 1)
@@ -212,14 +215,14 @@ fun DesktopSurface(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(bmp.width, bmp.height, scale) {
+                .pointerInput(bmp.width, bmp.height, scale, touchMode) {
                     // A mouse (or a touchpad acting as one) is a real
                     // pointer: it moves without a button, has several
                     // buttons and a wheel, so it maps straight onto X.
                     awaitPointerEventScope {
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull() ?: continue
+                            val change = event.changes.firstOrNull { it.pressed } ?: event.changes.firstOrNull() ?: continue
                             val pen = change.type == PointerType.Stylus || change.type == PointerType.Eraser
                             mouse = change.type == PointerType.Mouse || (pen && touchMode == TouchMode.STYLUS)
                             if (!mouse) {
@@ -251,6 +254,36 @@ fun DesktopSurface(
                             }
                             event.changes.forEach { it.consume() }
                         }
+                    }
+                }
+                .pointerInput(bmp.width, bmp.height, scale) {
+                    // Two fingers scrolling runs before single-finger drag so
+                    // two-finger scrolls do not trigger a left-button drag.
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var travelled = 0f
+                        var last = 0f
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.size >= 2) {
+                                val centre = (pressed[0].position + pressed[1].position) / 2f
+                                if (last != 0f) {
+                                    // Fingers moving up push the content up
+                                    // (the wheel turning down), as on a phone.
+                                    travelled += centre.y - last
+                                    val steps = (travelled / 24f).toInt()
+                                    if (steps != 0) {
+                                        travelled -= steps * 24f
+                                        session.scroll(fbX(centre), fbY(centre), steps)
+                                    }
+                                }
+                                last = centre.y
+                                event.changes.forEach { it.consume() }
+                            } else {
+                                last = 0f
+                            }
+                        } while (event.changes.any { it.pressed })
                     }
                 }
                 .then(if (touchMode != TouchMode.TOUCH) Modifier else Modifier.pointerInput(bmp.width, bmp.height, scale) {
@@ -304,44 +337,14 @@ fun DesktopSurface(
                 })
                 .then(if (touchMode != TouchMode.TRACKPAD) Modifier else Modifier.pointerInput(bmp.width, bmp.height, scale) {
                     trackpad(session, scale, viewConfiguration.touchSlop)
-                })
-                .pointerInput(bmp.width, bmp.height, scale) {
-                    // Two fingers scrolling is the only way to scroll a
-                    // window on a touch screen.
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
-                        var travelled = 0f
-                        var last = 0f
-                        do {
-                            val event = awaitPointerEvent()
-                            val pressed = event.changes.filter { it.pressed }
-                            if (pressed.size >= 2) {
-                                val centre = (pressed[0].position + pressed[1].position) / 2f
-                                if (last != 0f) {
-                                    // Fingers moving up push the content up
-                                    // (the wheel turning down), as on a phone.
-                                    travelled += centre.y - last
-                                    val steps = (travelled / 24f).toInt()
-                                    if (steps != 0) {
-                                        travelled -= steps * 24f
-                                        session.scroll(fbX(centre), fbY(centre), steps)
-                                    }
-                                }
-                                last = centre.y
-                                event.changes.forEach { it.consume() }
-                            } else {
-                                last = 0f
-                            }
-                        } while (event.changes.any { it.pressed })
-                    }
-                },
+                }),
         ) {
             // Reading `frames` redraws the canvas when new pixels arrive.
             @Suppress("UNUSED_EXPRESSION")
             session.frames
             synchronized(bmp) {
                 drawImage(
-                    image = bmp.asImageBitmap(),
+                    image = imageBitmap,
                     dstOffset = IntOffset(origin.x.toInt(), origin.y.toInt()),
                     dstSize = IntSize(dstW, dstH),
                     filterQuality = FilterQuality.Medium,
@@ -403,7 +406,9 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.trackpad
             val pressed = event.changes.filter { it.pressed }
             most = maxOf(most, pressed.size)
             end = event.changes.maxOf { it.uptimeMillis }
-            if (pressed.size == 1 && most == 1) {
+            if (pressed.size >= 2) {
+                travelled += pressed.maxOf { (it.position - it.previousPosition).getDistance() }
+            } else if (pressed.size == 1 && most == 1) {
                 val p = pressed[0].position
                 val d = p - last
                 last = p
@@ -427,7 +432,7 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.trackpad
         val still = travelled < slop
         when {
             dragging -> session.movePointer(0, 0, 0)
-            most >= 2 && held < 350 -> {
+            most >= 2 && still && held < 350 -> {
                 session.movePointer(0, 0, 4)
                 session.movePointer(0, 0, 0)
             }

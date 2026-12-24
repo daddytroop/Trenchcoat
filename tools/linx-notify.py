@@ -130,7 +130,7 @@ def show_phone_notes():
                    "-i", note.get("icon") or "phone"]
             if note.get("urgent"):
                 cmd += ["-u", "critical"]
-            cmd += [note.get("title") or "", note.get("body") or ""]
+            cmd += ["--", note.get("title") or "", note.get("body") or ""]
             try:
                 subprocess.run(cmd, timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except (OSError, subprocess.SubprocessError):

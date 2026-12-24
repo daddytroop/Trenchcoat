@@ -3,6 +3,10 @@ package com.trooplabs.trenchcoat.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.trooplabs.trenchcoat.BuildConfig
+import com.trooplabs.trenchcoat.display.AudioBridge
+import com.trooplabs.trenchcoat.display.DisplaySession
+import com.trooplabs.trenchcoat.display.MicBridge
 import com.trooplabs.trenchcoat.linux.LinuxPaths
 import com.trooplabs.trenchcoat.linux.LinuxRuntime
 import com.trooplabs.trenchcoat.linux.Pty
@@ -13,10 +17,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
- * Holds the state of the Ubuntu shell: install progress, guest info and the
- * list of discovered applications.
+ * Holds the state and long-lived runtime connections of the Ubuntu shell:
+ * install progress, guest info, discovered applications, and the VNC/audio/mic
+ * display stack so Activity configuration recreations do not tear down Linux.
  */
 class UbuntuViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -24,15 +30,43 @@ class UbuntuViewModel(app: Application) : AndroidViewModel(app) {
     val runtime = LinuxRuntime(paths)
     private val installer = RootfsInstaller(app, paths, runtime)
 
+    /** App-private Unix sockets inside filesDir/tmp (0700). */
+    val vncSocketFile: File = File(paths.sharedTmpDir, "linx-vnc.sock")
+    val audioSocketFile: File = File(paths.sharedTmpDir, "linx-audio.sock")
+    val micSocketFile: File = File(paths.sharedTmpDir, "linx-mic.sock")
+
+    /** Whether the VNC Unix socket path fits within Linux's sun_path limit (108 bytes). */
+    val useUnixVncSocket: Boolean = vncSocketFile.absolutePath.toByteArray(Charsets.UTF_8).size < 104
+
+    val session: DisplaySession = DisplaySession(
+        host = "127.0.0.1",
+        port = DISPLAY_PORT,
+        unixSocket = if (useUnixVncSocket) vncSocketFile else null,
+    ).apply {
+        if (BuildConfig.DEBUG && File(app.filesDir, "vnc-capture").exists()) {
+            captureFile = File(app.cacheDir, "vnc-stream.bin")
+        }
+    }
+
+    val audio: AudioBridge = AudioBridge(socketFile = audioSocketFile)
+    val mic: MicBridge = MicBridge(app, File(paths.sharedTmpDir, "linx-mic-wanted"), socketFile = micSocketFile)
+
+    /** Persistent proot process hosting Xvnc/XFCE; survives Activity recreation. */
+    @Volatile
+    var displayProcess: Process? = null
+
+    /** Interactive fallback console PTY, if open. */
+    @Volatile
+    var consolePty: Pty? = null
+
     private val _state = MutableStateFlow(UbuntuState())
     val state: StateFlow<UbuntuState> = _state.asStateFlow()
 
-    private val _terminalOutput = MutableStateFlow("")
-    val terminalOutput: StateFlow<String> = _terminalOutput.asStateFlow()
-
     init {
-        com.trooplabs.trenchcoat.linux.SandboxSpawner.start(app.packageName, paths, runtime)
-        com.trooplabs.trenchcoat.linux.NotificationBridge.start(app, paths)
+        viewModelScope.launch(Dispatchers.IO) {
+            com.trooplabs.trenchcoat.linux.SandboxSpawner.start(app.packageName, paths, runtime)
+            com.trooplabs.trenchcoat.linux.NotificationBridge.start(app, paths)
+        }
         _state.value = _state.value.copy(
             isInstalled = paths.isInstalled,
             isProotReady = paths.isProotReady,
@@ -46,6 +80,26 @@ class UbuntuViewModel(app: Application) : AndroidViewModel(app) {
             }
             refreshSystemInfo()
         }
+    }
+
+    override fun onCleared() {
+        audio.stop()
+        mic.stop()
+        consolePty?.close()
+        consolePty = null
+        session.shutdown()
+        val proc = displayProcess
+        displayProcess = null
+        if (proc != null) {
+            Thread({
+                try {
+                    runtime.shell("/usr/local/lib/linx/display-stop.sh", timeoutSeconds = 20)
+                } catch (_: Exception) {
+                }
+                proc.destroyForcibly()
+            }, "display-stop").apply { isDaemon = true }.start()
+        }
+        super.onCleared()
     }
 
     /** Install Ubuntu 26.04 if it is not present yet. */
@@ -71,8 +125,10 @@ class UbuntuViewModel(app: Application) : AndroidViewModel(app) {
                     installPhase = RootfsInstaller.Progress.Phase.DONE,
                     installDetail = "",
                 )
-                com.trooplabs.trenchcoat.linux.SandboxSpawner.start(getApplication<Application>().packageName, paths, runtime)
-                com.trooplabs.trenchcoat.linux.NotificationBridge.start(getApplication(), paths)
+                viewModelScope.launch(Dispatchers.IO) {
+                    com.trooplabs.trenchcoat.linux.SandboxSpawner.start(getApplication<Application>().packageName, paths, runtime)
+                    com.trooplabs.trenchcoat.linux.NotificationBridge.start(getApplication(), paths)
+                }
                 refreshSystemInfo()
             }.onFailure { e ->
                 _state.value = _state.value.copy(
@@ -80,14 +136,6 @@ class UbuntuViewModel(app: Application) : AndroidViewModel(app) {
                     installDetail = e.message ?: "Install failed",
                 )
             }
-        }
-    }
-
-    /** Remove the Ubuntu install so it can be re-provisioned. */
-    fun resetUbuntu() {
-        viewModelScope.launch {
-            installer.uninstall()
-            _state.value = UbuntuState()
         }
     }
 
@@ -139,8 +187,8 @@ class UbuntuViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun guestCommand(cmd: String, timeout: Long = 120): String =
         withContext(Dispatchers.IO) { runtime.shell(cmd, timeout).output }
 
-    fun appendTerminal(text: String) {
-        _terminalOutput.value += text
+    companion object {
+        const val DISPLAY_PORT = 5921
     }
 }
 

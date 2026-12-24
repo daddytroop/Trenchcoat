@@ -20,22 +20,35 @@ set -uo pipefail
 
 ARCH="${1:-amd64}"
 OUT="${LINX_OUT:-/opt/ubuntubuild/out}"
-BUILD="${LINX_BUILD:-/opt/ubuntubuild/build-lite-$ARCH}"
+BUILD="${2:-${LINX_BUILD:-/opt/ubuntubuild/build-lite-$ARCH}}"
 PROOT="${PROOT_HOST_PREFIX:-/opt/proot-host}/bin/proot"
 LOADER="${PROOT_HOST_PREFIX:-/opt/proot-host}/bin/loader"
+LOADER32="${PROOT_HOST_PREFIX:-/opt/proot-host}/bin/loader32"
 
 FAILURES=0
 pass() { echo "  ok    $*"; }
 fail() { echo "  FAIL  $*"; FAILURES=$((FAILURES + 1)); }
+
+TEMP_ROOT=""
+DISPLAY_PID=""
+XLOGO_PID=""
+cleanup() {
+  [ -n "$XLOGO_PID" ] && kill "$XLOGO_PID" 2>/dev/null || true
+  [ -n "$DISPLAY_PID" ] && kill "$DISPLAY_PID" 2>/dev/null || true
+  pkill -f 'Xvnc :98' 2>/dev/null || true
+  pkill -f 'Xtigervnc :98' 2>/dev/null || true
+  [ -n "$TEMP_ROOT" ] && rm -rf "$TEMP_ROOT" || true
+}
+trap cleanup EXIT
 
 # --------------------------------------------------------------- the rootfs
 ROOT="$BUILD"
 if [ ! -d "$ROOT" ]; then
   TARBALL="$OUT/ubuntu-26.04-lite-$ARCH.tar.gz"
   [ -f "$TARBALL" ] || { echo "no rootfs: build it with tools/build_rootfs.sh $ARCH lite"; exit 1; }
-  ROOT="${TMPDIR:-/tmp}/trenchcoat-it-$ARCH"
+  TEMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/trenchcoat-it-${ARCH}.XXXXXX")"
+  ROOT="$TEMP_ROOT"
   echo "=== extracting $TARBALL ==="
-  rm -rf "$ROOT"; mkdir -p "$ROOT"
   tar -xzf "$TARBALL" -C "$ROOT"
 fi
 
@@ -52,14 +65,15 @@ echo "=== installing the app's helper scripts ==="
 bash "$(dirname "${BASH_SOURCE[0]}")/install_guest_scripts.sh" "$ROOT" || exit 1
 
 export PROOT_LOADER="$LOADER"
-export PROOT_LOADER_32="$LOADER"
-export PROOT_NO_SECCOMP=1
+export PROOT_LOADER_32="$( [ -x "$LOADER32" ] && echo "$LOADER32" || echo "$LOADER" )"
 export PROOT_TMP_DIR="${TMPDIR:-/tmp}"
 
 # The guest command line, mirroring LinuxRuntime.baseArgsFor().
 GUEST_ARGS=(
   -r "$ROOT"
   -0
+  --link2symlink
+  --sysvipc
   -b /dev
   -b /proc
   -b /sys
@@ -121,18 +135,28 @@ rfb_ok=0
 for _ in $(seq 1 25); do
   if python3 - <<'PY' 2>/dev/null
 import socket, struct, sys
+def recv_exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        c = sock.recv(n - len(buf))
+        if not c:
+            sys.exit(1)
+        buf += c
+    return buf
 s = socket.create_connection(("127.0.0.1", 5921), timeout=5)
-greeting = s.recv(12)
+greeting = recv_exact(s, 12)
 if not greeting.startswith(b"RFB"):
     sys.exit(1)
 s.sendall(b"RFB 003.008\n")
-sec = s.recv(16)
-s.sendall(b"\x01")
-if struct.unpack(">I", s.recv(4))[0] != 0:
+count = recv_exact(s, 1)[0]
+types = recv_exact(s, count)
+if 1 not in types:
     sys.exit(1)
 s.sendall(b"\x01")
-info = s.recv(64)
-w, h = struct.unpack(">HH", info[:4])
+if struct.unpack(">I", recv_exact(s, 4))[0] != 0:
+    sys.exit(1)
+s.sendall(b"\x01")
+w, h = struct.unpack(">HH", recv_exact(s, 4))
 print("  RFB %dx%d" % (w, h))
 sys.exit(0 if w > 0 and h > 0 else 1)
 PY
@@ -200,6 +224,7 @@ fi
 "$PROOT" "${GUEST_ARGS[@]}" /bin/bash -c \
   'DISPLAY=:98 xlogo -geometry 200x200+120+120 >/dev/null 2>&1 & sleep 30' \
   </dev/null >/dev/null 2>&1 &
+XLOGO_PID=$!
 sleep 6
 if out=$(python3 "$(dirname "${BASH_SOURCE[0]}")/check_desktop.py" 5921 6 255,255,255 3 2>&1); then
   echo "$out" | sed 's/^/    /'
@@ -209,7 +234,9 @@ else
   fail "an application cannot draw into a window"
 fi
 
-kill "$DISPLAY_PID" 2>/dev/null
+kill "$XLOGO_PID" "$DISPLAY_PID" 2>/dev/null || true
+XLOGO_PID=""
+DISPLAY_PID=""
 sleep 1
 pkill -f 'Xvnc :98' 2>/dev/null
 pkill -f 'Xtigervnc :98' 2>/dev/null

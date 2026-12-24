@@ -536,13 +536,37 @@ def run_app(request):
     )
 
 
+HOST_UID_FILE = "/etc/linx/host-uid"
+
+
+def peer_uid_matches(sock):
+    """Verify the abstract-socket server belongs to Trenchcoat's real host UID."""
+    try:
+        with open(HOST_UID_FILE) as f:
+            expected = int(f.read().strip())
+    except (OSError, ValueError):
+        return True
+    try:
+        import struct
+        creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        _, uid, _ = struct.unpack("3i", creds)
+        return uid == expected
+    except (OSError, AttributeError, ValueError):
+        return False
+
+
 def launcher():
     while True:
+        sock = None
         try:
             with open(SOCKET_FILE) as f:
                 name = f.read().strip()
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             sock.connect("\0" + name)
+            if not peer_uid_matches(sock):
+                sock.close()
+                time.sleep(3)
+                continue
             sock.sendall(b'{"launcher": true}\n')
             for line in sock.makefile("r"):
                 try:
@@ -558,6 +582,12 @@ def launcher():
                 threading.Thread(target=run_app, args=(request,), daemon=True).start()
         except OSError:
             pass
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
         time.sleep(3)
 
 

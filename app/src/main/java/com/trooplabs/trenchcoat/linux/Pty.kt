@@ -17,8 +17,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class Pty(private val runtime: LinuxRuntime, private val paths: LinuxPaths) {
 
-    private var masterFd: Int = -1
-    private var childPid: Int = -1
+    @Volatile private var masterFd: Int = -1
+    @Volatile private var childPid: Int = -1
 
     /**
      * Owns the terminal's file descriptor. It has to be kept: once nothing
@@ -111,11 +111,13 @@ class Pty(private val runtime: LinuxRuntime, private val paths: LinuxPaths) {
     fun write(text: String) = write(text.toByteArray())
 
     /** Resize the terminal (e.g. on rotation). */
+    @Synchronized
     fun resize(rows: Int, cols: Int) {
         if (masterFd >= 0) nativeSetWinsize(masterFd, rows, cols)
     }
 
     /** Deliver a signal to the foreground process group (Ctrl-C / Ctrl-Z). */
+    @Synchronized
     fun signal(sig: Int) {
         if (masterFd >= 0) nativeSignal(masterFd, sig)
     }
@@ -123,7 +125,14 @@ class Pty(private val runtime: LinuxRuntime, private val paths: LinuxPaths) {
     /** Terminate the session. */
     fun close() {
         if (!running.getAndSet(false)) return
+        val pid = childPid
         closeMaster()
+        if (pid > 0) {
+            try {
+                android.os.Process.sendSignal(pid, 15) // SIGTERM
+            } catch (_: Exception) {
+            }
+        }
     }
 
     /**

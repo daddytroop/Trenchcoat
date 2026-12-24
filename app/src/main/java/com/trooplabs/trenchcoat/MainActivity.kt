@@ -80,9 +80,7 @@ import com.trooplabs.trenchcoat.display.PresentationOn
 import com.trooplabs.trenchcoat.display.TrackpadScreen
 import com.trooplabs.trenchcoat.display.androidKeyToX11
 import com.trooplabs.trenchcoat.display.rememberExternalDisplay
-import com.trooplabs.trenchcoat.gamepad.GamepadBridge
-import com.trooplabs.trenchcoat.gamepad.GamepadState
-import com.trooplabs.trenchcoat.gamepad.VirtualGamepad
+import com.trooplabs.trenchcoat.gamepad.GamepadOverlay
 import com.trooplabs.trenchcoat.linux.LinuxPaths
 import com.trooplabs.trenchcoat.linux.LinuxRuntime
 import com.trooplabs.trenchcoat.linux.Pty
@@ -93,10 +91,15 @@ import com.trooplabs.trenchcoat.ui.AppEntry
 import com.trooplabs.trenchcoat.ui.DesktopSize
 import com.trooplabs.trenchcoat.ui.DroidDeck
 import com.trooplabs.trenchcoat.ui.SettingsScreen
+import com.trooplabs.trenchcoat.ui.SetupScreen
 import com.trooplabs.trenchcoat.ui.StoreScreen
-import com.trooplabs.trenchcoat.ui.TerminalScreen
+import com.trooplabs.trenchcoat.ui.TerminalSurface
 import com.trooplabs.trenchcoat.ui.UbuntuShell
 import com.trooplabs.trenchcoat.ui.UbuntuViewModel
+import com.trooplabs.trenchcoat.ui.rememberAppIcon
+import com.trooplabs.trenchcoat.ui.shareInstallLog
+import com.trooplabs.trenchcoat.ui.shareRunLog
+import com.trooplabs.trenchcoat.ui.shareSetupLog
 import com.trooplabs.trenchcoat.ui.theme.UbuntuPalette
 import com.trooplabs.trenchcoat.ui.theme.UbuntuTheme
 import kotlinx.coroutines.Dispatchers
@@ -142,7 +145,9 @@ class MainActivity : ComponentActivity() {
      * Doing this at the Activity level catches hardware keyboards, Bluetooth
      * keyboards and the soft keyboard alike.
      */
+    @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (com.trooplabs.trenchcoat.display.PhoneExtras.locked) return true
         val session = keyTarget
         if (session != null && session.connected) {
             val down = event.action == android.view.KeyEvent.ACTION_DOWN
@@ -157,6 +162,8 @@ class MainActivity : ComponentActivity() {
                 session.key(keysym, down)
                 return true
             }
+        } else if (pressedKeys.isNotEmpty()) {
+            pressedKeys.clear()
         }
         return super.dispatchKeyEvent(event)
     }
@@ -186,6 +193,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         takeLaunch(intent)
     }
 
@@ -193,6 +201,7 @@ class MainActivity : ComponentActivity() {
     private fun takeLaunch(intent: android.content.Intent?) {
         if (com.trooplabs.trenchcoat.ui.HomeScreen.isHomeIntent(intent)) {
             pendingHome = true
+            intent?.action = null
             return
         }
         if (intent?.action == com.trooplabs.trenchcoat.linux.AppUpdate.ACTION_SHOW) {
@@ -218,6 +227,7 @@ class MainActivity : ComponentActivity() {
 
     @Deprecated("the onBackPressedDispatcher is the modern way to do this")
     override fun onBackPressed() {
+        if (com.trooplabs.trenchcoat.display.PhoneExtras.locked) return
         if (backAction?.invoke() == true) return
         @Suppress("DEPRECATION")
         super.onBackPressed()
@@ -283,9 +293,6 @@ private suspend fun pinShortcut(context: android.content.Context, root: java.io.
     return androidx.core.content.pm.ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
 }
 
-/** Window classes that are part of the desktop, not apps with a layout of their own. */
-private val NOT_GAMES = setOf("Xfce4-panel", "Xfdesktop", "Wrapper-2.0", "Xfwm4", "Thunar", "Xfce4-terminal")
-
 /** The X cursor names toolkits use over text you can type into. */
 private val TEXT_CURSORS = setOf("text", "xterm", "ibeam", "IBeam")
 
@@ -304,11 +311,18 @@ fun UbuntuApp(
     var settingsPage by remember { mutableStateOf<com.trooplabs.trenchcoat.ui.SettingsPage?>(null) }
     LaunchedEffect(screen) { if (screen != Screen.SETTINGS && screen != Screen.ONBOARDING) settingsPage = null }
 
+    // The look chosen at setup (setup.conf), which Settings can change at
+    // once; its accent colours this app as well as Linux.
+    var look by remember { mutableStateOf<com.trooplabs.trenchcoat.ui.SetupChoices?>(null) }
+    fun showAccent(accent: com.trooplabs.trenchcoat.ui.Accent) {
+        UbuntuPalette.accent = Color(accent.color)
+    }
+
     // What the back button does. The Linux desktop is the main screen, so
     // the back button leaves it for the app launcher rather than closing
     // the app.
     val homeContext = LocalContext.current
-    LaunchedEffect(screen) {
+    LaunchedEffect(screen, look) {
         registerBack {
             when (screen) {
                 Screen.DISPLAY -> {
@@ -318,6 +332,11 @@ fun UbuntuApp(
                 }
                 Screen.SETTINGS -> {
                     if (settingsPage != null) settingsPage = null else screen = Screen.DISPLAY
+                    true
+                }
+                Screen.ONBOARDING -> {
+                    look?.let { showAccent(it.accent) }
+                    screen = Screen.SETTINGS
                     true
                 }
                 // As the phone's home screen there is nothing to go back to.
@@ -442,23 +461,10 @@ fun UbuntuApp(
     // Terminal state
     val terminal = remember { AnsiTerminal() }
     var terminalLines by remember { mutableStateOf(listOf<String>()) }
-    var pty by remember { mutableStateOf<Pty?>(null) }
-    // The X server lives inside the container, and proot kills everything it
-    // started when it exits - so it needs a proot process that stays alive.
-    var displayProcess by remember { mutableStateOf<Process?>(null) }
     val scope = rememberCoroutineScope()
 
-    // The connection to the desktop. It belongs to the app rather than to
-    // a screen, because the phone and a monitor can both show it.
-    val session = remember {
-        DisplaySession("127.0.0.1", DISPLAY_PORT).apply {
-            // Debug builds can record the RFB stream for offline
-            // replay: create files/vnc-capture to switch it on.
-            if (BuildConfig.DEBUG && java.io.File(context.filesDir, "vnc-capture").exists()) {
-                captureFile = java.io.File(context.cacheDir, "vnc-stream.bin")
-            }
-        }
-    }
+    // Owned by UbuntuViewModel so Activity recreation does not kill Linux.
+    val session = vm.session
     LaunchedEffect(state.isInstalled) {
         if (state.isInstalled) session.keepConnected()
     }
@@ -492,12 +498,22 @@ fun UbuntuApp(
                     screen = Screen.SETTINGS
                 }
                 event.startsWith("print:") -> {
-                    // Only what the Linux printer wrote, in the shared /tmp.
+                    // Only PDFs inside sharedTmpDir/linx-print (canonical check blocks symlinks/..).
                     val path = event.removePrefix("print:")
-                    val file = java.io.File(vm.paths.sharedTmpDir, path.removePrefix("/tmp/"))
-                    val ok = path.startsWith("/tmp/linx-print/") && !path.contains("..") && file.isFile
                     val activity = context as? android.app.Activity
-                    if (ok && activity != null) com.trooplabs.trenchcoat.display.PhoneControls.print(activity, file)
+                    val file = withContext(Dispatchers.IO) {
+                        try {
+                            val printRoot = java.io.File(vm.paths.sharedTmpDir, "linx-print").canonicalFile
+                            val candidate = java.io.File(vm.paths.sharedTmpDir, path.removePrefix("/tmp/")).canonicalFile
+                            if (path.startsWith("/tmp/linx-print/") &&
+                                candidate.path.startsWith(printRoot.path + java.io.File.separator) &&
+                                candidate.isFile
+                            ) candidate else null
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    if (file != null && activity != null) com.trooplabs.trenchcoat.display.PhoneControls.print(activity, file)
                 }
             }
         }
@@ -525,26 +541,6 @@ fun UbuntuApp(
             (appInFront && screen == Screen.DISPLAY) || (externalDisplay != null && preferMonitor)
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            session.stop()
-            // Stop the X server first: killing the proot process that hosts
-            // it does not stop the server itself, and a leftover server
-            // would hold the RFB port.
-            val proc = displayProcess
-            displayProcess = null
-            if (proc != null) {
-                Thread({
-                    try {
-                        vm.runtime.shell("/usr/local/lib/linx/display-stop.sh", timeoutSeconds = 20)
-                    } catch (_: Exception) {
-                    }
-                    proc.destroyForcibly()
-                }, "display-stop").apply { isDaemon = true }.start()
-            }
-        }
-    }
-
     LaunchedEffect(Unit) {
         terminal.setSink { terminalLines = it }
     }
@@ -553,16 +549,10 @@ fun UbuntuApp(
      * Start the X display inside the Ubuntu container.
      *
      * Xvnc (TigerVNC) runs an X server and exports it over RFB in one
-     * process. Because proot shares the host network namespace, the app
-     * can reach the RFB port on 127.0.0.1 directly.
-     *
-     * proot kills every process it started when it exits, so the server
-     * needs a proot process of its own that stays alive for as long as the
-     * display is wanted.
+     * process, listening on an app-private Unix socket in /tmp when available
+     * (falling back to loopback TCP only for legacy x11vnc).
      */
     suspend fun startLinuxDisplay() {
-        // The display screen is the first thing shown, so its size is known
-        // almost at once; fall back to the whole screen if it never is.
         val start = kotlinx.coroutines.withTimeoutOrNull(3000) {
             androidx.compose.runtime.snapshotFlow { currentTarget }.first { it != null }
         } ?: context.resources.displayMetrics.let {
@@ -574,14 +564,15 @@ fun UbuntuApp(
         val geometry = "${start.width}x${start.height}"
         appliedScale = start.scale
         withContext(Dispatchers.IO) {
-            displayProcess?.destroyForcibly()
+            vm.displayProcess?.destroyForcibly()
             com.trooplabs.trenchcoat.linux.ContainerSetup.syncScripts(context, vm.paths)
             vm.paths.appendLog("starting the Linux display ($geometry)")
-            displayProcess = vm.runtime.startPersistent(
+            val rfbUnixExport = if (vm.useUnixVncSocket) "LINX_RFB_UNIX=/tmp/linx-vnc.sock " else ""
+            vm.displayProcess = vm.runtime.startPersistent(
                 listOf(
                     "/bin/bash", "-c",
-                    "export LINX_DISPLAY=$DISPLAY_NUM LINX_RFB_PORT=$DISPLAY_PORT; " +
-                        "export LINX_GEOMETRY=$geometry LINX_DEPTH=24 LINX_UI_SCALE=${start.scale}; " +
+                    "export LINX_DISPLAY=$DISPLAY_NUM LINX_RFB_PORT=$DISPLAY_PORT ${rfbUnixExport}" +
+                        "LINX_GEOMETRY=$geometry LINX_DEPTH=24 LINX_UI_SCALE=${start.scale}; " +
                         "/usr/local/lib/linx/display-start.sh; " +
                         // Keep the container alive: the X server is a child
                         // of this shell, and proot kills its children when
@@ -589,20 +580,19 @@ fun UbuntuApp(
                         "exec sleep infinity",
                 ),
             )
-            if (displayProcess == null) {
+            if (vm.displayProcess == null) {
                 vm.paths.appendLog("the display process could not be started")
                 return@withContext
             }
-            // Give the server a moment to open the RFB port and start XFCE.
+            // Give the server a moment to open the RFB socket/port and start XFCE.
             delay(5000)
-            // If the port is not open yet, the server is still starting (or
-            // it failed); either way the diagnostics are worth having.
-            val port = vm.runtime.shell(
-                "(exec 3<>/dev/tcp/127.0.0.1/$DISPLAY_PORT) 2>/dev/null && echo OPEN || echo CLOSED",
-                30,
-            )
-            vm.paths.appendLog("the RFB port is ${port.output.trim()}")
-            if (!port.output.contains("OPEN")) {
+            val ready = (vm.useUnixVncSocket && vm.vncSocketFile.exists()) ||
+                vm.runtime.shell(
+                    "(exec 3<>/dev/tcp/127.0.0.1/$DISPLAY_PORT) 2>/dev/null && echo OPEN || echo CLOSED",
+                    30,
+                ).output.contains("OPEN")
+            vm.paths.appendLog("the RFB server is ${if (ready) "OPEN" else "CLOSED"}")
+            if (!ready) {
                 vm.runtime.dumpDisplayDiagnostics()
             }
         }
@@ -610,7 +600,7 @@ fun UbuntuApp(
 
     // Once Ubuntu is installed, boot straight into the real desktop.
     LaunchedEffect(state.isInstalled) {
-        if (state.isInstalled && displayProcess == null) {
+        if (state.isInstalled && vm.displayProcess == null) {
             startLinuxDisplay()
         }
     }
@@ -618,10 +608,9 @@ fun UbuntuApp(
     // Try again (and the menu's Reconnect), when Android has closed the
     // desktop: what is left of it goes, and it starts afresh.
     DisposableEffect(session) {
-        session.serverAlive = { displayProcess?.isAlive != false }
+        session.serverAlive = { vm.displayProcess?.isAlive != false }
         session.startServer = {
-            // Null means "being started", which is worth waiting for.
-            displayProcess = null
+            vm.displayProcess = null
             scope.launch {
                 withContext(Dispatchers.IO) {
                     val ended = com.trooplabs.trenchcoat.linux.GuestProcesses.stopDesktop()
@@ -636,11 +625,11 @@ fun UbuntuApp(
     // Follow the drawing area: resize the X screen and, between the phone
     // and a monitor, change the UI scale. A rotation passes through
     // in-between sizes, so wait for it to settle first.
-    LaunchedEffect(target, displayProcess) {
+    LaunchedEffect(target) {
         val t = target ?: return@LaunchedEffect
         delay(400)
         session.resize(t.width, t.height)
-        if (displayProcess != null && t.scale != appliedScale) {
+        if (vm.displayProcess != null && t.scale != appliedScale) {
             appliedScale = t.scale
             vm.paths.appendLog("the desktop is now ${t.width}x${t.height} at scale ${t.scale}")
             withContext(Dispatchers.IO) {
@@ -661,15 +650,9 @@ fun UbuntuApp(
     var setupStatus by remember { mutableStateOf<com.trooplabs.trenchcoat.display.SetupStatus?>(null) }
     var gamepadShown by remember { mutableStateOf(false) }
 
-    // Linux's sound, played on the phone. The player waits for the stream
-    // by itself; the server is started from the container (linx-audio.sh)
-    // in a process of its own that keeps it alive.
-    val audio = remember { com.trooplabs.trenchcoat.display.AudioBridge() }
-    // The microphone goes to Linux while a Linux app records; Android asks
-    // for it the first time one does.
-    val mic = remember {
-        com.trooplabs.trenchcoat.display.MicBridge(context, java.io.File(vm.paths.sharedTmpDir, "linx-mic-wanted"))
-    }
+    // Sound and microphone bridges are owned by UbuntuViewModel.
+    val audio = vm.audio
+    val mic = vm.mic
     val micPermission = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
     ) { granted -> vm.paths.appendLog("microphone allowed: $granted") }
@@ -683,9 +666,11 @@ fun UbuntuApp(
                 }
             }
         }
-        onDispose { mic.stop() }
+        onDispose {
+            mic.onNeedPermission = {}
+            main.removeCallbacksAndMessages(null)
+        }
     }
-    DisposableEffect(Unit) { onDispose { audio.stop() } }
     fun startAudio() {
         if (!java.io.File(vm.paths.root, "usr/bin/pulseaudio").exists()) return
         audio.start()
@@ -712,12 +697,19 @@ fun UbuntuApp(
         if (browserBusy) return
         browserBusy = true
         browserNote = "Setting up your apps…"
-        vm.paths.appendLog("setting up: ${setupConf.readText().lines().filter { it.startsWith("LINX_") }}")
         val log = java.io.File(vm.paths.sharedTmpDir, "linx-setup.log")
         val progressFile = java.io.File(vm.paths.sharedTmpDir, "linx-setup-progress")
-        log.delete()
-        progressFile.delete()
-        setupStatus = com.trooplabs.trenchcoat.display.SetupStatus(0, 1, "Starting", "", 0f)
+        withContext(Dispatchers.IO) {
+            val confLines = try {
+                setupConf.readText().lines().filter { it.startsWith("LINX_") }
+            } catch (_: Exception) {
+                emptyList()
+            }
+            vm.paths.appendLog("setting up: $confLines")
+            log.delete()
+            progressFile.delete()
+        }
+        setupStatus = com.trooplabs.trenchcoat.display.SetupStatus(1, 1, "Starting", "", 0f)
         // The script's "STEP n/total what" lines, and apt's and Flatpak's
         // progress, tell how far it got.
         val progress = scope.launch(Dispatchers.IO) {
@@ -731,8 +723,10 @@ fun UbuntuApp(
                 } catch (_: Exception) {
                     null
                 } ?: continue
-                setupStatus = status
-                browserNote = "Setting up (${status.step} of ${status.total}): ${status.title}…"
+                withContext(Dispatchers.Main) {
+                    setupStatus = status
+                    browserNote = "Setting up (${status.step} of ${status.total}): ${status.title}…"
+                }
             }
         }
         val out = withContext(Dispatchers.IO) {
@@ -742,16 +736,19 @@ fun UbuntuApp(
         // "99%" back after the result, and that stayed on the screen.
         progress.cancel()
         progress.join()
-        browserInstalled = firefoxBinary.exists()
-        val done = setupDone()
-        // Why it failed, as linx-setup.sh put it ("Flathub: error: ...").
-        val why = try {
-            java.io.File(vm.paths.sharedTmpDir, "linx-setup-error").readText().trim()
-        } catch (_: Exception) {
-            ""
+        val (hasFx, done, why) = withContext(Dispatchers.IO) {
+            val fx = firefoxBinary.exists()
+            val d = setupDone()
+            val w = try {
+                java.io.File(vm.paths.sharedTmpDir, "linx-setup-error").readText().trim()
+            } catch (_: Exception) {
+                ""
+            }
+            Triple(fx, d, w)
         }
+        browserInstalled = hasFx
         browserNote = if (done) null else "Setup did not finish" + if (why.isNotEmpty()) ": $why" else ""
-        setupStatus = if (done) null else (setupStatus ?: com.trooplabs.trenchcoat.display.SetupStatus(0, 1, "", "", 0f))
+        setupStatus = if (done) null else (setupStatus ?: com.trooplabs.trenchcoat.display.SetupStatus(1, 1, "", "", 0f))
             .copy(failed = true, detail = why)
         vm.refreshInstalledApps()
         vm.paths.appendLog("setup: ${out.trim().lines().lastOrNull()}")
@@ -809,12 +806,6 @@ fun UbuntuApp(
         }
     }
 
-    // The look chosen at setup (setup.conf), which Settings can change at
-    // once; its accent colours this app as well as Linux.
-    var look by remember { mutableStateOf<com.trooplabs.trenchcoat.ui.SetupChoices?>(null) }
-    fun showAccent(accent: com.trooplabs.trenchcoat.ui.Accent) {
-        UbuntuPalette.accent = Color(accent.color)
-    }
     LaunchedEffect(Unit) {
         // Remembered here too, so the app has its colour before Linux is up.
         com.trooplabs.trenchcoat.ui.Accent.entries.firstOrNull { it.id == prefs.getString("accent", null) }
@@ -852,7 +843,9 @@ fun UbuntuApp(
             total += n
             if (total - shown > 8L shl 20) {
                 shown = total
-                snapshotNote = "$verb: ${total shr 20} MB"
+                withContext(Dispatchers.Main) {
+                    snapshotNote = "$verb: ${total shr 20} MB"
+                }
             }
         }
         to.flush()
@@ -867,24 +860,28 @@ fun UbuntuApp(
     suspend fun saveSnapshot(uri: android.net.Uri, verb: String, background: Boolean = false): Boolean {
         snapshotBusy = true
         snapshotNote = "$verb…"
-        val ok = try {
-            val script = listOf("/bin/bash", "/usr/local/lib/linx/linx-snapshot.sh", "--backup")
-            val proc = vm.runtime.startPiped(if (background) listOf("nice", "-n", "19") + script else script)
-                ?: error("Linux is not running")
-            val size = context.contentResolver.openOutputStream(uri)!!.use { out ->
-                proc.inputStream.use { pump(it, out, verb) }
-            }
-            val code = withContext(Dispatchers.IO) { proc.waitFor() }
-            snapshotNote = if (code == 0) "Saved a snapshot of ${size shr 20} MB" else "The snapshot could not be made"
-            code == 0
-        } catch (e: Exception) {
-            snapshotNote = "The snapshot could not be saved: ${e.message}"
-            false
-        }
-        if (!ok) {
+        val (ok, note) = withContext(Dispatchers.IO) {
             try {
-                android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri)
-            } catch (_: Exception) {
+                val script = listOf("/bin/bash", "/usr/local/lib/linx/linx-snapshot.sh", "--backup")
+                val proc = vm.runtime.startPiped(if (background) listOf("nice", "-n", "19") + script else script)
+                    ?: error("Linux is not running")
+                val size = context.contentResolver.openOutputStream(uri)!!.use { out ->
+                    proc.inputStream.use { pump(it, out, verb) }
+                }
+                val code = proc.waitFor()
+                val msg = if (code == 0) "Saved a snapshot of ${size shr 20} MB" else "The snapshot could not be made"
+                (code == 0) to msg
+            } catch (e: Exception) {
+                false to "The snapshot could not be saved: ${e.message}"
+            }
+        }
+        snapshotNote = note
+        if (!ok) {
+            withContext(Dispatchers.IO) {
+                try {
+                    android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri)
+                } catch (_: Exception) {
+                }
             }
         }
         snapshotBusy = false
@@ -991,25 +988,26 @@ fun UbuntuApp(
         snapshotBusy = true
         snapshotNote = "Restoring…"
         scope.launch {
-            try {
-                val proc = vm.runtime.startPiped(listOf("/bin/bash", "/usr/local/lib/linx/linx-snapshot.sh", "--restore"))
-                    ?: error("Linux is not running")
-                context.contentResolver.openInputStream(uri)!!.use { input ->
-                    proc.outputStream.use { pump(input, it, "Restoring") }
+            val outcome = withContext(Dispatchers.IO) {
+                try {
+                    val proc = vm.runtime.startPiped(listOf("/bin/bash", "/usr/local/lib/linx/linx-snapshot.sh", "--restore"))
+                        ?: error("Linux is not running")
+                    context.contentResolver.openInputStream(uri)!!.use { input ->
+                        proc.outputStream.use { pump(input, it, "Restoring") }
+                    }
+                    val result = proc.inputStream.bufferedReader().readText().also { proc.waitFor() }
+                    if ("SNAPSHOT_RESTORED" in result) {
+                        vm.runtime.shell("/usr/local/lib/linx/linx-look.sh", 120)
+                        true to "Restored. Restart the app to use it."
+                    } else {
+                        false to "That file could not be restored (is it a Trenchcoat or Mobuntu snapshot?)"
+                    }
+                } catch (e: Exception) {
+                    false to "Restoring failed: ${e.message}"
                 }
-                val result = withContext(Dispatchers.IO) {
-                    proc.inputStream.bufferedReader().readText().also { proc.waitFor() }
-                }
-                if ("SNAPSHOT_RESTORED" in result) {
-                    snapshotNote = "Restored. Restart the app to use it."
-                    vm.refreshInstalledApps()
-                    withContext(Dispatchers.IO) { vm.runtime.shell("/usr/local/lib/linx/linx-look.sh", 120) }
-                } else {
-                    snapshotNote = "That file could not be restored (is it a Trenchcoat or Mobuntu snapshot?)"
-                }
-            } catch (e: Exception) {
-                snapshotNote = "Restoring failed: ${e.message}"
             }
+            if (outcome.first) vm.refreshInstalledApps()
+            snapshotNote = outcome.second
             snapshotBusy = false
         }
     }
@@ -1118,12 +1116,13 @@ fun UbuntuApp(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(state.installedApps) {
+    DisposableEffect(state.installedApps) {
         val apps = state.installedApps
         com.trooplabs.trenchcoat.linux.NotificationBridge.iconFor = { name ->
             apps.firstOrNull { it.name.equals(name, ignoreCase = true) || it.id.endsWith(name, ignoreCase = true) }
                 ?.iconPath?.let { com.trooplabs.trenchcoat.ui.decodeAppIcon(vm.paths.root, it, 128) }
         }
+        onDispose { com.trooplabs.trenchcoat.linux.NotificationBridge.iconFor = { null } }
     }
     DisposableEffect(clipboard, lifecycleOwner) {
         var lastText: String? = null
@@ -1167,6 +1166,7 @@ fun UbuntuApp(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            main.removeCallbacksAndMessages(null)
             session.onClipboard = null
             clipboard?.removePrimaryClipChangedListener(listener)
             lifecycleOwner.lifecycle.removeObserver(observer)
@@ -1238,12 +1238,12 @@ fun UbuntuApp(
     // not come up.
     fun openConsole() {
         screen = Screen.TERMINAL
-        if (pty?.isRunning == true) return
+        if (vm.consolePty?.isRunning == true) return
 
-        val session = Pty(vm.runtime, vm.paths)
+        val ptySession = Pty(vm.runtime, vm.paths)
         terminal.startOnNewLine()
         try {
-            session.startShell(
+            ptySession.startShell(
                 rows = 40,
                 cols = AnsiTerminal.COLUMNS,
                 onEnd = {
@@ -1253,7 +1253,7 @@ fun UbuntuApp(
             ) { data, len ->
                 terminal.feed(data, len)
             }
-            pty = session
+            vm.consolePty = ptySession
         } catch (e: Exception) {
             val message = "!! ${e.message}\n".toByteArray()
             terminal.feed(message, message.size)
@@ -1343,7 +1343,7 @@ fun UbuntuApp(
             },
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = {
-                    shareRunLog(context, name, reason, log)
+                    scope.launch { shareRunLog(context, name, reason, log, vm.paths.sharedTmpDir) }
                     launchFailure = null
                 }) { Text("Share log") }
             },
@@ -1624,11 +1624,9 @@ fun UbuntuApp(
                                 .padding(vertical = 10.dp, horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val icon = remember(app.iconPath) {
-                                app.iconPath?.let { com.trooplabs.trenchcoat.ui.decodeAppIcon(vm.paths.root, it, 96) }
-                            }
+                            val icon = rememberAppIcon(vm.paths.root, app.iconPath)
                             if (icon != null) {
-                                androidx.compose.foundation.Image(icon.asImageBitmap(), contentDescription = null, modifier = Modifier.size(36.dp))
+                                androidx.compose.foundation.Image(icon, contentDescription = null, modifier = Modifier.size(36.dp))
                             } else {
                                 Box(Modifier.size(36.dp))
                             }
@@ -1696,6 +1694,7 @@ fun UbuntuApp(
         SetupScreen(
             state = state,
             onInstall = { vm.installUbuntu() },
+            onShareLog = { scope.launch { shareInstallLog(context, vm.paths.installLog) } },
         )
         return
     }
@@ -1714,7 +1713,7 @@ fun UbuntuApp(
                 else state.installedApps + AppCatalog.device
             }
             UbuntuShell(
-                running = session.connected,
+                running = appInFront && session.connected,
                 tmpDir = vm.paths.sharedTmpDir,
                 onOpenSettings = { screen = Screen.SETTINGS },
                 apps = apps,
@@ -1778,15 +1777,14 @@ fun UbuntuApp(
         Screen.TERMINAL -> {
             TerminalSurface(
                 lines = terminalLines,
-                landscape = landscape,
                 onClose = {
-                    pty?.close()
-                    pty = null
+                    vm.consolePty?.close()
+                    vm.consolePty = null
                     screen = Screen.DISPLAY
                 },
                 onSend = { text ->
-                    if (pty?.isRunning != true) openConsole()
-                    pty?.write(text + "\n")
+                    if (vm.consolePty?.isRunning != true) openConsole()
+                    vm.consolePty?.write(text + "\n")
                 },
             )
         }
@@ -1949,7 +1947,7 @@ fun UbuntuApp(
                 browserNote = browserNote,
                 setup = setupStatus,
                 onRetrySetup = { if (!browserBusy) scope.launch { runSetup() } },
-                onShareSetupLog = { shareSetupLog(context, vm.paths.sharedTmpDir) },
+                onShareSetupLog = { scope.launch { shareSetupLog(context, vm.paths.sharedTmpDir) } },
                 onDismissSetup = { setupStatus = null; browserNote = null },
                 onQuickSettings = { com.trooplabs.trenchcoat.display.PhoneExtras.quickShown = true },
                 onScreenshot = { scope.launch { delay(400); takeScreenshot() } },
@@ -2015,369 +2013,6 @@ fun UbuntuApp(
     }
 }
 
-/**
- * The on-screen gamepad, over the game ([overGame]: see-through, only its
- * controls take touches) or, on a docked phone, as a controller filling the
- * screen. It reaches Linux as a game controller where Linux can have one
- * (/dev/uinput; most phones need root) and as keys otherwise - which every
- * game understands. The pencil opens [GamepadEditor]: move the parts, size,
- * colours, see-through, and which key each button sends.
- */
-@Composable
-private fun GamepadOverlay(
-    vm: UbuntuViewModel,
-    session: DisplaySession,
-    landscape: Boolean,
-    overGame: Boolean,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE) }
-    // The app in front (its X window class, from linx-windows.py): a game
-    // can have a layout of its own, which comes up whenever it is in front.
-    var activeApp by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        val file = java.io.File(vm.paths.sharedTmpDir, "linx-active-app")
-        while (true) {
-            val name = withContext(Dispatchers.IO) {
-                try {
-                    file.readText().trim()
-                } catch (_: Exception) {
-                    ""
-                }
-            }
-            // The desktop itself and its panel are not games.
-            activeApp = name.takeIf { it.isNotEmpty() && it !in NOT_GAMES }
-            delay(1000)
-        }
-    }
-    var perApp by remember(activeApp) {
-        mutableStateOf(activeApp?.let { com.trooplabs.trenchcoat.gamepad.GamepadSettings.hasProfile(prefs, it) } == true)
-    }
-    var settings by remember(activeApp) {
-        mutableStateOf(com.trooplabs.trenchcoat.gamepad.GamepadSettings.load(prefs, activeApp))
-    }
-    fun update(changed: com.trooplabs.trenchcoat.gamepad.GamepadSettings) {
-        settings = changed
-        changed.save(prefs, if (perApp) activeApp else null)
-    }
-    var editing by remember { mutableStateOf(false) }
-    val pad = remember { GamepadState() }
-    val bridge = remember { GamepadBridge(vm.runtime, vm.paths) }
-    var bridgeActive by remember { mutableStateOf<Boolean?>(null) }
-    val mode = settings.mode ?: if (bridgeActive == true) {
-        com.trooplabs.trenchcoat.gamepad.PadMode.CONTROLLER
-    } else {
-        com.trooplabs.trenchcoat.gamepad.PadMode.KEYBOARD
-    }
-
-    LaunchedEffect(Unit) {
-        bridgeActive = bridge.start()
-    }
-    // Keys held down for the pad, so they can be let go.
-    val held = remember { mutableSetOf<Int>() }
-    fun releaseKeys() {
-        held.forEach { session.key(it, false) }
-        held.clear()
-    }
-    DisposableEffect(Unit) {
-        onDispose {
-            releaseKeys()
-            bridge.stop()
-            pad.reset()
-        }
-    }
-    // Push the controller state into Linux whenever it changes.
-    LaunchedEffect(pad.leftX, pad.leftY, pad.rightX, pad.rightY,
-        pad.leftTrigger, pad.rightTrigger, pad.pressedButtons(), mode, editing) {
-        if (editing) return@LaunchedEffect
-        if (mode == com.trooplabs.trenchcoat.gamepad.PadMode.CONTROLLER) {
-            releaseKeys()
-            bridge.pushState(pad)
-        } else {
-            val want = com.trooplabs.trenchcoat.gamepad.heldKeys(pad, settings)
-            (held - want).forEach { session.key(it, false) }
-            (want - held).forEach { session.key(it, true) }
-            held.clear()
-            held.addAll(want)
-        }
-    }
-    // Keyboard mode: the right stick moves the pointer, as in a game's
-    // mouse look.
-    LaunchedEffect(mode, editing) {
-        if (mode != com.trooplabs.trenchcoat.gamepad.PadMode.KEYBOARD || editing) return@LaunchedEffect
-        while (true) {
-            val x = pad.rightX
-            val y = pad.rightY
-            if (kotlin.math.abs(x) > 0.15f || kotlin.math.abs(y) > 0.15f) {
-                session.movePointer((x * 14).toInt(), (y * 14).toInt(), 0)
-            }
-            delay(16)
-        }
-    }
-
-    Box(
-        modifier
-            .fillMaxSize()
-            .then(if (overGame) Modifier else Modifier.background(Color(0xFF1C1B1A))),
-    ) {
-        VirtualGamepad(
-            state = pad,
-            landscape = landscape,
-            settings = if (overGame) settings else settings.copy(opacity = 1f),
-            accent = UbuntuPalette.UbuntuOrange,
-            editing = editing,
-            onMoved = { part, dx, dy ->
-                val (x, y) = settings.offset(part)
-                update(settings.copy(offsets = settings.offsets + (part to ((x + dx) to (y + dy)))))
-            },
-            modifier = Modifier.systemBarsPadding(),
-        )
-        // Out of the way, in the corner: edit, and hide.
-        Row(
-            Modifier
-                .align(Alignment.TopEnd)
-                .systemBarsPadding()
-                .padding(top = 8.dp, end = 64.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            IconButton(
-                onClick = { editing = !editing },
-                modifier = Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).background(Color.Black.copy(alpha = 0.45f)),
-            ) {
-                Icon(Icons.Default.Edit, contentDescription = "Edit the gamepad", tint = Color.White, modifier = Modifier.size(20.dp))
-            }
-            IconButton(
-                onClick = onClose,
-                modifier = Modifier.size(40.dp).clip(RoundedCornerShape(20.dp)).background(Color.Black.copy(alpha = 0.45f)),
-            ) {
-                Icon(Icons.Default.Close, contentDescription = "Hide the gamepad", tint = Color.White, modifier = Modifier.size(20.dp))
-            }
-        }
-        if (editing) {
-            GamepadEditor(
-                settings = settings,
-                mode = mode,
-                controllerAvailable = bridgeActive == true,
-                activeApp = activeApp,
-                perApp = perApp,
-                onPerApp = { only ->
-                    val app = activeApp
-                    if (app != null) {
-                        perApp = only
-                        if (only) {
-                            settings.save(prefs, app)
-                        } else {
-                            com.trooplabs.trenchcoat.gamepad.GamepadSettings.deleteProfile(prefs, app)
-                            settings = com.trooplabs.trenchcoat.gamepad.GamepadSettings.load(prefs)
-                        }
-                    }
-                },
-                onChange = { update(it) },
-                onDone = { editing = false },
-                // In portrait the controls are in the lower half: the
-                // editor keeps to the top, so they can still be dragged.
-                modifier = Modifier
-                    .align(if (landscape) Alignment.Center else Alignment.TopCenter)
-                    .systemBarsPadding()
-                    .padding(top = if (landscape) 0.dp else 56.dp),
-            )
-        }
-    }
-}
-
-/** The gamepad's settings, over the pad while its parts can be dragged. */
-@Composable
-private fun GamepadEditor(
-    settings: com.trooplabs.trenchcoat.gamepad.GamepadSettings,
-    mode: com.trooplabs.trenchcoat.gamepad.PadMode,
-    controllerAvailable: Boolean,
-    /** The app in front, which can have a layout of its own; null for none. */
-    activeApp: String?,
-    perApp: Boolean,
-    onPerApp: (Boolean) -> Unit,
-    onChange: (com.trooplabs.trenchcoat.gamepad.GamepadSettings) -> Unit,
-    onDone: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val sliderColors = androidx.compose.material3.SliderDefaults.colors(
-        thumbColor = Color.White,
-        activeTrackColor = UbuntuPalette.UbuntuOrange,
-        inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-    )
-    @Composable
-    fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
-        Text(
-            label,
-            color = Color.White,
-            fontSize = 13.sp,
-            modifier = Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (selected) UbuntuPalette.UbuntuOrange else Color.White.copy(alpha = 0.12f))
-                .clickable(onClick = onClick)
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-        )
-    }
-    @Composable
-    fun Label(text: String) {
-        Text(text, color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
-    }
-    Column(
-        modifier
-            .widthIn(max = 380.dp)
-            .fillMaxWidth(0.88f)
-            .heightIn(max = if (LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) 520.dp else 330.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color(0xF0222222))
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-    ) {
-        Text("Edit gamepad", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Medium)
-        Text("Drag the controls to move them.", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
-        if (activeApp != null) {
-            Label("Layout for")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Chip("Every game", !perApp) { onPerApp(false) }
-                Chip("Just $activeApp", perApp) { onPerApp(true) }
-            }
-        }
-
-        Label("See-through")
-        androidx.compose.material3.Slider(
-            value = settings.opacity,
-            onValueChange = { onChange(settings.copy(opacity = it)) },
-            valueRange = 0.15f..1f,
-            colors = sliderColors,
-        )
-        Label("Size")
-        androidx.compose.material3.Slider(
-            value = settings.size,
-            onValueChange = { onChange(settings.copy(size = it)) },
-            valueRange = 0.7f..1.4f,
-            colors = sliderColors,
-        )
-        Label("Style")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            com.trooplabs.trenchcoat.gamepad.PadStyle.entries.forEach { style ->
-                Chip(style.label, settings.style == style) { onChange(settings.copy(style = style)) }
-            }
-        }
-        Label("Linux sees it as")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            com.trooplabs.trenchcoat.gamepad.PadMode.entries.forEach { m ->
-                Chip(m.label, mode == m) { onChange(settings.copy(mode = m)) }
-            }
-        }
-        if (mode == com.trooplabs.trenchcoat.gamepad.PadMode.CONTROLLER && !controllerAvailable) {
-            Text(
-                "This phone does not let apps create a game controller (it needs /dev/uinput, usually root). " +
-                    "Keyboard keys work with every game.",
-                color = UbuntuPalette.UbuntuOrangeLight,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-        }
-        if (mode == com.trooplabs.trenchcoat.gamepad.PadMode.KEYBOARD) {
-            Label("Stick and D-pad")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Chip("Arrow keys", !settings.wasd) { onChange(settings.copy(wasd = false)) }
-                Chip("WASD", settings.wasd) { onChange(settings.copy(wasd = true)) }
-            }
-            Label("Buttons (tap to change the key)")
-            val names = mapOf("L1" to "LB", "R1" to "RB")
-            com.trooplabs.trenchcoat.gamepad.PadParts.buttons.chunked(2).forEach { pair ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    pair.forEach { button ->
-                        var open by remember { mutableStateOf(false) }
-                        val key = settings.keys[button] ?: 0
-                        Box(Modifier.weight(1f)) {
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(Color.White.copy(alpha = 0.08f))
-                                    .clickable { open = true }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                            ) {
-                                Text(names[button] ?: button.lowercase().replaceFirstChar { it.uppercase() },
-                                    color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                                Text(com.trooplabs.trenchcoat.gamepad.PadParts.label(key), color = UbuntuPalette.UbuntuOrangeLight, fontSize = 13.sp)
-                            }
-                            androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                                com.trooplabs.trenchcoat.gamepad.PadParts.keys.forEach { choice ->
-                                    androidx.compose.material3.DropdownMenuItem(
-                                        text = { Text(choice.label) },
-                                        onClick = {
-                                            open = false
-                                            onChange(settings.copy(keys = settings.keys + (button to choice.keysym)))
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.End) {
-            androidx.compose.material3.TextButton(onClick = {
-                onChange(com.trooplabs.trenchcoat.gamepad.GamepadSettings(mode = settings.mode))
-            }) { Text("Reset", color = Color.White.copy(alpha = 0.8f)) }
-            Spacer(Modifier.width(8.dp))
-            androidx.compose.material3.TextButton(onClick = onDone) {
-                Text("Done", color = UbuntuPalette.UbuntuOrangeLight, fontWeight = FontWeight.Medium)
-            }
-        }
-    }
-}
-
-/** Send what an app printed while failing to start to another app, as text. */
-private fun shareRunLog(context: android.content.Context, name: String, reason: String, log: java.io.File) {
-    val text = buildString {
-        append("Trenchcoat ${BuildConfig.VERSION_NAME}, Android ${android.os.Build.VERSION.RELEASE}, ")
-        append("${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, ${android.os.Build.SUPPORTED_ABIS.firstOrNull()}\n")
-        append("$name did not start: $reason\n\n")
-        append(
-            try {
-                log.readLines().takeLast(200).joinToString("\n")
-            } catch (_: Exception) {
-                "(no log)"
-            },
-        )
-    }
-    val send = android.content.Intent(android.content.Intent.ACTION_SEND)
-        .setType("text/plain")
-        .putExtra(android.content.Intent.EXTRA_SUBJECT, "Trenchcoat: $name did not start")
-        .putExtra(android.content.Intent.EXTRA_TEXT, text.takeLast(90_000))
-    context.startActivity(android.content.Intent.createChooser(send, "Share the log"))
-}
-
-/**
- * Send setup's logs to another app - mail, a chat - as text, so a failure
- * on someone's phone can be looked at: the last lines of each step's log.
- */
-private fun shareSetupLog(context: android.content.Context, tmp: java.io.File) {
-    val text = buildString {
-        append("Trenchcoat ${BuildConfig.VERSION_NAME}, Android ${android.os.Build.VERSION.RELEASE}, ")
-        append("${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, ${android.os.Build.SUPPORTED_ABIS.firstOrNull()}\n")
-        val logs = listOf("linx-setup.log", "linx-setup-error") +
-            (tmp.list()?.filter { it.startsWith("linx-setup-") && it.endsWith(".log") }?.sorted() ?: emptyList())
-        for (name in logs.distinct()) {
-            val f = java.io.File(tmp, name)
-            if (!f.isFile) continue
-            append("\n== $name ==\n")
-            append(f.readLines().takeLast(40).joinToString("\n"))
-            append("\n")
-        }
-    }
-    val send = android.content.Intent(android.content.Intent.ACTION_SEND)
-        .setType("text/plain")
-        .putExtra(android.content.Intent.EXTRA_SUBJECT, "Trenchcoat setup log")
-        .putExtra(android.content.Intent.EXTRA_TEXT, text.takeLast(90_000))
-    context.startActivity(android.content.Intent.createChooser(send, "Share the setup log"))
-}
-
 /** The size and UI scale the X screen should have. */
 private data class DisplayTarget(val width: Int, val height: Int, val scale: Int)
 
@@ -2421,234 +2056,3 @@ private fun displayTargetFor(
 private fun quote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
 
 
-/** The first-run screen that provisions Ubuntu. */
-@Composable
-private fun SetupScreen(
-    state: com.trooplabs.trenchcoat.ui.UbuntuState,
-    onInstall: () -> Unit,
-) {
-    Box(Modifier.fillMaxSize()) {
-        // The same sky as setup, which this follows.
-        com.trooplabs.trenchcoat.ui.AuroraBackground(UbuntuPalette.UbuntuOrange)
-        Column(
-            modifier = Modifier.fillMaxSize().systemBarsPadding().padding(28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            com.trooplabs.trenchcoat.ui.AnimatedLogo(64.dp, UbuntuPalette.UbuntuOrange)
-            Spacer(Modifier.height(8.dp))
-            Text("Ubuntu 26.04", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "A complete Linux system on your phone",
-                color = Color.White.copy(alpha = 0.85f),
-                fontSize = 15.sp,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(36.dp))
-
-            when (state.installPhase) {
-                RootfsInstaller.Progress.Phase.IDLE -> {
-                    Text(
-                        "Ubuntu ships inside the app, with Flatpak and Flathub\n" +
-                            "ready to go. Setting it up unpacks about 1.2 GB\n" +
-                            "and takes a minute or two. No download needed.",
-                        color = Color.White.copy(alpha = 0.8f),
-                        fontSize = 13.sp,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(24.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(UbuntuPalette.UbuntuOrange)
-                            .androidClickable(onInstall)
-                            .padding(horizontal = 32.dp, vertical = 12.dp),
-                    ) {
-                        Text("Install Ubuntu", color = Color.White, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-
-                RootfsInstaller.Progress.Phase.DONE -> {
-                    CircularProgressIndicator(color = Color.White)
-                    Spacer(Modifier.height(16.dp))
-                    Text("Ubuntu 26.04 is ready", color = Color.White)
-                }
-
-                RootfsInstaller.Progress.Phase.FAILED -> {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            "The Ubuntu install did not finish",
-                            color = Color.White,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            state.installDetail,
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                        )
-                        Spacer(Modifier.height(18.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(UbuntuPalette.UbuntuOrange)
-                                .androidClickable(onInstall)
-                                .padding(horizontal = 32.dp, vertical = 12.dp),
-                        ) {
-                            Text("Retry", color = Color.White, fontWeight = FontWeight.SemiBold)
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            "Retrying reuses the parts that already worked.\n" +
-                                "The details are in files/install.log on the phone.",
-                            color = Color.White.copy(alpha = 0.6f),
-                            fontSize = 12.sp,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
-
-                else -> {
-                    Text(
-                        state.installDetail.ifBlank { "Preparing…" },
-                        color = Color.White,
-                        fontSize = 14.sp,
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    LinearProgressIndicator(
-                        progress = { state.installFraction },
-                        modifier = Modifier.fillMaxWidth(),
-                        color = UbuntuPalette.UbuntuOrange,
-                        trackColor = Color.White.copy(alpha = 0.2f),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        "${(state.installFraction * 100).toInt()}%",
-                        color = Color.White.copy(alpha = 0.75f),
-                        fontSize = 12.sp,
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** Terminal surface with a header bar. */
-@Composable
-private fun TerminalSurface(
-    lines: List<String>,
-    landscape: Boolean,
-    onClose: () -> Unit,
-    onSend: (String) -> Unit,
-) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(UbuntuPalette.TerminalBackground)
-            .systemBarsPadding()
-            // The input row stays above the keyboard.
-            .imePadding(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.45f))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Default.Terminal, contentDescription = null, tint = Color.White)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                "Terminal — bash",
-                color = Color.White,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(onClick = onClose) {
-                Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
-            }
-        }
-        TerminalScreen(
-            lines = lines,
-            onInput = onSend,
-            modifier = Modifier.weight(1f),
-        )
-        TerminalInputBar(onSend = onSend)
-    }
-}
-
-/** Simple command entry row under the terminal. */
-@Composable
-private fun TerminalInputBar(onSend: (String) -> Unit) {
-    var text by remember { mutableStateOf("") }
-    fun run() {
-        if (text.isBlank()) return
-        onSend(text)
-        text = ""
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color.Black.copy(alpha = 0.45f))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("$", color = UbuntuPalette.TerminalGreen, fontSize = 15.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
-        Spacer(Modifier.width(8.dp))
-        androidx.compose.foundation.text.BasicTextField(
-            value = text,
-            onValueChange = { text = it },
-            modifier = Modifier.weight(1f),
-            textStyle = androidx.compose.ui.text.TextStyle(
-                color = UbuntuPalette.TerminalForeground,
-                fontSize = 15.sp,
-                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-            ),
-            singleLine = true,
-            // Commands, not sentences: no capital at the start and nothing
-            // corrected. Gboard turns "pkill" into "ok I'll" even with
-            // autocorrect off, and only leaves a password's text alone. The
-            // text still shows. The keyboard's Enter runs it, as Run does.
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
-                autoCorrectEnabled = false,
-                keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
-                imeAction = androidx.compose.ui.text.input.ImeAction.Send,
-            ),
-            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { run() }),
-            cursorBrush = androidx.compose.ui.graphics.SolidColor(UbuntuPalette.TerminalForeground),
-            decorationBox = { inner ->
-                Box {
-                    if (text.isEmpty()) {
-                        Text(
-                            "type a command…",
-                            color = Color.White.copy(alpha = 0.4f),
-                            fontSize = 15.sp,
-                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                        )
-                    }
-                    inner()
-                }
-            },
-        )
-        Spacer(Modifier.width(8.dp))
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(UbuntuPalette.UbuntuOrange)
-                .androidClickable { run() }
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-        ) {
-            Text("Run", color = Color.White, fontSize = 13.sp)
-        }
-    }
-}
-
-/** Small helper so clickable modifiers stay readable. */
-private fun Modifier.androidClickable(onClick: () -> Unit): Modifier =
-    this.clickable(onClick = onClick)

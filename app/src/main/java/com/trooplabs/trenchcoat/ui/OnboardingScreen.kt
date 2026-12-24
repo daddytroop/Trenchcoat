@@ -206,7 +206,7 @@ data class SetupChoices(
             DevPick("gh", "GitHub CLI", "Pull requests and issues from the terminal", "cli/cli", 15),
             DevPick("neovim", "Neovim", "The hyperextensible text editor", "neovim/neovim", 10),
             DevPick("lazygit", "lazygit", "Git in a friendly terminal UI", "jesseduffield/lazygit", 8),
-            DevPick("btop", "btop", "A beautiful resource monitor", "aristocratic/btop", 2),
+            DevPick("btop", "btop", "A beautiful resource monitor", "aristocratos/btop", 2),
             DevPick("fastfetch", "fastfetch", "Your system at a glance", "fastfetch-cli/fastfetch", 2),
             DevPick("ripgrep", "ripgrep", "Search code, fast", "BurntSushi/ripgrep", 2),
             DevPick("fzf", "fzf", "A fuzzy finder for everything", "junegunn/fzf", 2),

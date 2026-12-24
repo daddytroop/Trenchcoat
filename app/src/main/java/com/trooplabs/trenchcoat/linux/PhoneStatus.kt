@@ -37,17 +37,18 @@ class PhoneStatus(private val context: Context) {
     }
 
     private val file = File(LinuxPaths(context).sharedTmpDir, FILE)
-    private val handler = Handler(Looper.getMainLooper())
-    private var battery: Intent? = null
-    private var running = false
+    private val worker = android.os.HandlerThread("phone-status").apply { start() }
+    private val handler = Handler(worker.looper)
+    @Volatile private var battery: Intent? = null
+    @Volatile private var running = false
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_BATTERY_CHANGED) {
                 battery = intent
-                warnIfLow(intent)
+                handler.post { warnIfLow(intent) }
             }
-            write()
+            post()
         }
     }
 
@@ -133,7 +134,7 @@ class PhoneStatus(private val context: Context) {
     fun stop() {
         if (!running) return
         running = false
-        handler.removeCallbacks(tick)
+        handler.removeCallbacksAndMessages(null)
         try {
             context.unregisterReceiver(batteryReceiver)
         } catch (_: Exception) {
@@ -142,7 +143,7 @@ class PhoneStatus(private val context: Context) {
             context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback)
         } catch (_: Exception) {
         }
-        file.delete()
+        handler.post { file.delete() }
     }
 
     private fun write() {

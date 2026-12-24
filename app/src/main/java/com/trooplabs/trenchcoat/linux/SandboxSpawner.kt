@@ -37,6 +37,9 @@ object SandboxSpawner {
     /** The socket's name, also known to linx-bwrap (it reads it from a file). */
     fun socketName(packageName: String) = "$packageName.sandbox"
 
+    /** Verify the connecting process has the same Linux UID as this app. */
+    internal fun peerAllowed(peerUid: Int, myUid: Int): Boolean = peerUid == myUid
+
     /** Listen, if not yet, and tell the container where (again after an install). */
     @Synchronized
     fun start(packageName: String, paths: LinuxPaths, runtime: LinuxRuntime) {
@@ -45,6 +48,7 @@ object SandboxSpawner {
             try {
                 File(paths.root, "etc/linx").mkdirs()
                 File(paths.root, "etc/linx/sandbox-socket").writeText(socketName(packageName) + "\n")
+                File(paths.root, "etc/linx/host-uid").writeText(android.os.Process.myUid().toString() + "\n")
             } catch (e: Exception) {
                 Log.w(TAG, "cannot write the socket name", e)
             }
@@ -57,12 +61,25 @@ object SandboxSpawner {
             return
         }
         started = true
+        val myUid = android.os.Process.myUid()
         Thread({
             while (true) {
                 val client = try {
                     server.accept()
                 } catch (e: Exception) {
                     Log.w(TAG, "accept failed", e)
+                    continue
+                }
+                val peerUid = try {
+                    client.peerCredentials.uid
+                } catch (e: Exception) {
+                    Log.w(TAG, "could not read peer credentials", e)
+                    try { client.close() } catch (_: Exception) {}
+                    continue
+                }
+                if (!peerAllowed(peerUid, myUid)) {
+                    Log.w(TAG, "rejected sandbox request from uid $peerUid")
+                    try { client.close() } catch (_: Exception) {}
                     continue
                 }
                 Thread({ serve(client, paths, runtime) }, "sandbox-client").apply {

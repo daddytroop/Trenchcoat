@@ -1,6 +1,8 @@
 package com.trooplabs.trenchcoat.display
 
 import android.graphics.Bitmap
+import android.net.LocalSocket
+import android.net.LocalSocketAddress
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -9,6 +11,21 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+
+/** Filesystem Unix socket transport for Android (connects to Xvnc -rfbunixpath). */
+internal class UnixVncTransport(socketFile: File) : VncTransport {
+    private val socket = LocalSocket(LocalSocket.SOCKET_STREAM).apply {
+        connect(LocalSocketAddress(socketFile.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
+    }
+    override val inputStream: InputStream get() = socket.inputStream
+    override val outputStream: OutputStream get() = socket.outputStream
+    override val isConnected: Boolean get() = socket.isConnected
+    override fun setSoTimeout(timeoutMs: Int) { socket.soTimeout = timeoutMs }
+    override fun close() { socket.close() }
+}
 
 /**
  * Owns the connection to the in-container display and keeps a [Bitmap] that
@@ -20,6 +37,8 @@ import kotlinx.coroutines.withContext
 class DisplaySession(
     private val host: String = "127.0.0.1",
     private val port: Int = 5901,
+    /** App-private Unix socket path (Xvnc -rfbunixpath); falls back to TCP when absent. */
+    private val unixSocket: File? = null,
 ) {
 
     companion object {
@@ -124,12 +143,16 @@ class DisplaySession(
 
     private fun send(block: (VncClient) -> Unit) {
         val c = client ?: return
-        sender.execute {
-            try {
-                block(c)
-            } catch (e: Exception) {
-                Log.w(TAG, "could not send to the display", e)
+        if (sender.isShutdown) return
+        try {
+            sender.execute {
+                try {
+                    block(c)
+                } catch (e: Exception) {
+                    Log.w(TAG, "could not send to the display", e)
+                }
             }
+        } catch (_: Exception) {
         }
     }
 
@@ -137,10 +160,18 @@ class DisplaySession(
     @Synchronized
     fun start(): Boolean {
         if (connected) return true
+        var captureStream: java.io.FileOutputStream? = null
         return try {
             requested = null
-            val c = VncClient(host, port, captureFile?.let { java.io.FileOutputStream(java.io.File(it.parentFile, "${it.nameWithoutExtension}-${System.currentTimeMillis()}.bin")) })
+            captureStream = captureFile?.let {
+                java.io.FileOutputStream(File(it.parentFile, "${it.nameWithoutExtension}-${System.currentTimeMillis()}.bin"))
+            }
+            val transportFactory: (() -> VncTransport)? = unixSocket?.let { sock ->
+                if (sock.exists()) ({ UnixVncTransport(sock) }) else null
+            }
+            val c = VncClient(host, port, captureStream, transportFactory)
             c.connect()
+            captureStream = null // ownership transferred to VncClient
             client = c
             width = c.width
             height = c.height
@@ -158,10 +189,11 @@ class DisplaySession(
                     val fb = c.framebuffer
                     synchronized(bmp) {
                         for (r in rects) {
-                            val count = r.width * r.height
-                            if (count <= 0) continue
+                            if (r.x < 0 || r.y < 0 || r.width <= 0 || r.height <= 0) continue
+                            if (r.x + r.width > c.width || r.y + r.height > c.height) continue
                             val start = r.y * c.width + r.x
-                            if (start < 0 || start + count > fb.size) continue
+                            val lastRowEnd = (r.y + r.height - 1) * c.width + r.x + r.width
+                            if (start < 0 || lastRowEnd > fb.size) continue
                             bmp.setPixels(fb, start, c.width, r.x, r.y, r.width, r.height)
                         }
                     }
@@ -211,6 +243,7 @@ class DisplaySession(
             Log.i(TAG, "connected to the display (${c.width}x${c.height})")
             true
         } catch (e: Exception) {
+            try { captureStream?.close() } catch (_: Exception) {}
             Log.e(TAG, "could not connect to the display", e)
             error = e.message ?: "could not connect"
             connected = false
@@ -222,9 +255,15 @@ class DisplaySession(
     fun stop() {
         connected = false
         val c = client
-        sender.execute { try { c?.close() } catch (_: Exception) {} }
         client = null
         reader = null
+        try { c?.close() } catch (_: Exception) {}
+    }
+
+    /** Permanently release this session's sender thread. */
+    fun shutdown() {
+        stop()
+        sender.shutdownNow()
     }
 
     /**
@@ -248,11 +287,18 @@ class DisplaySession(
                 withContext(Dispatchers.IO) { stop() }
                 connecting = true
                 attempt = 0
-                // Asked to try again, and nobody answers: Android closed the
-                // server, and it has to be started before it can be reached.
-                if (asked && !withContext(Dispatchers.IO) { start() }) {
-                    wasUp = false
-                    startServer?.invoke()
+                // Asked to try again, and nobody answers after a brief grace
+                // window: Android closed the server, so start it again.
+                if (asked) {
+                    var quickUp = withContext(Dispatchers.IO) { start() }
+                    if (!quickUp) {
+                        delay(500)
+                        quickUp = withContext(Dispatchers.IO) { start() }
+                    }
+                    if (!quickUp) {
+                        wasUp = false
+                        startServer?.invoke()
+                    }
                 }
                 val limit = if (wasUp) LOST_ATTEMPTS else MAX_ATTEMPTS
                 var up = connected
@@ -270,7 +316,6 @@ class DisplaySession(
                     // Answered already: a tap while it was connecting must
                     // not start the server again the next time it drops.
                     retryRequested = false
-                    refresh()
                 } else {
                     stopped = wasUp || !serverAlive()
                     connecting = false
@@ -330,19 +375,26 @@ class DisplaySession(
      * are their own keysyms; everything else uses the Unicode keysym range.
      */
     fun type(text: String) {
-        var i = 0
-        while (i < text.length) {
-            val cp = text.codePointAt(i)
-            i += Character.charCount(cp)
-            val keysym = when {
-                cp == '\n'.code -> 0xFF0D
-                cp == '\t'.code -> 0xFF09
-                cp in 0x20..0xFF -> cp
-                else -> 0x01000000 or cp
+        if (text.isEmpty()) return
+        val keysyms = buildList {
+            var i = 0
+            while (i < text.length) {
+                val cp = text.codePointAt(i)
+                i += Character.charCount(cp)
+                add(
+                    when {
+                        cp == '\n'.code -> 0xFF0D
+                        cp == '\t'.code -> 0xFF09
+                        cp in 0x20..0xFF -> cp
+                        else -> 0x01000000 or cp
+                    },
+                )
             }
-            send {
-                it.sendKey(keysym, true)
-                it.sendKey(keysym, false)
+        }
+        send { c ->
+            for (keysym in keysyms) {
+                c.sendKey(keysym, true)
+                c.sendKey(keysym, false)
             }
         }
     }

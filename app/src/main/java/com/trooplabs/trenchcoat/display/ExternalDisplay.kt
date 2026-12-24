@@ -91,11 +91,18 @@ fun PresentationOn(display: Display, content: @Composable () -> Unit) {
         }
         try {
             presentation.show()
-        } catch (e: WindowManager.InvalidDisplayException) {
-            // The monitor went away between being found and being used.
+        } catch (e: RuntimeException) {
+            // InvalidDisplayException or BadTokenException if monitor/window went away.
             Log.w("ExternalDisplay", "could not show on display ${display.displayId}", e)
+            view.disposeComposition()
         }
-        onDispose { presentation.dismiss() }
+        onDispose {
+            view.disposeComposition()
+            try {
+                presentation.dismiss()
+            } catch (_: Exception) {
+            }
+        }
     }
 }
 

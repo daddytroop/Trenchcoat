@@ -51,7 +51,7 @@ object NetworkSetup {
             if (target.isDirectory) {
                 deleteTree(target)
             }
-            if (!target.exists() || target.parentFile?.canonicalFile != target.canonicalFile) {
+            if (!target.exists() || target.canonicalFile.parentFile != target.parentFile?.canonicalFile) {
                 target.delete()
             }
             target.writeText(content)
@@ -140,7 +140,6 @@ object ContainerSetup {
         "linx-locale.sh" to "usr/local/lib/linx/linx-locale.sh",
         "linx-phone" to "usr/local/bin/linx-phone",
         "linx-updates.sh" to "usr/local/lib/linx/linx-updates.sh",
-        "linx-mic.sh" to "usr/local/lib/linx/linx-mic.sh",
         "linx-clip.py" to "usr/local/lib/linx/linx-clip.py",
         "linx-status" to "usr/local/bin/linx-status",
         "linx-print.sh" to "usr/local/lib/linx/linx-print.sh",
@@ -171,7 +170,8 @@ object ContainerSetup {
                 if (dest.isFile && dest.readBytes().contentEquals(bytes)) continue
                 val tmp = File(dest.parentFile, ".${dest.name}.new")
                 tmp.writeBytes(bytes)
-                android.system.Os.chmod(tmp.absolutePath, if (asset == "tint2rc" || asset.endsWith(".xml")) 0x1A4 else 0x1ED)
+                val nonExec = asset == "tint2rc" || asset == "99linx-tidy" || asset == "linx-shell.sh" || asset.endsWith(".xml")
+                android.system.Os.chmod(tmp.absolutePath, if (nonExec) 0x1A4 else 0x1ED)
                 if (!tmp.renameTo(dest)) {
                     dest.delete()
                     tmp.renameTo(dest)
@@ -278,13 +278,16 @@ object ContainerSetup {
                 java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"),
             )
         } catch (e: Exception) {
-            // The java.io helpers are a fallback: their "group/other"
-            // handling can leave the owner without the execute bit.
+            // Fall back to owner-only permissions (0700) via Os.chmod.
             Log.w(TAG, "could not create the runtime directory", e)
             dir.mkdirs()
-            dir.setReadable(true, false)
-            dir.setWritable(true, false)
-            dir.setExecutable(true, false)
+            try {
+                android.system.Os.chmod(dir.absolutePath, 0x1C0)
+            } catch (_: Exception) {
+                dir.setReadable(true, true)
+                dir.setWritable(true, true)
+                dir.setExecutable(true, true)
+            }
         }
     }
 }

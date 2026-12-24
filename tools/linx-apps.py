@@ -296,9 +296,12 @@ def refresh_icon_caches():
             continue
         stale = False
         for root, dirs, _ in os.walk(d):
-            if os.stat(root).st_mtime > built:
-                stale = True
-                break
+            try:
+                if os.stat(root).st_mtime > built:
+                    stale = True
+                    break
+            except OSError:
+                continue
         if stale:
             subprocess.call(["gtk-update-icon-cache", "-q", "-t", "-f", d],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -354,8 +357,10 @@ def tidy():
     for name in os.listdir(OVERRIDES):
         path = os.path.join(OVERRIDES, name)
         try:
-            if name.endswith(".desktop") and MARK in open(path, encoding="utf-8", errors="replace").read():
-                os.remove(path)
+            if name.endswith(".desktop"):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    if MARK in f.read():
+                        os.remove(path)
         except OSError:
             pass
     yaru = os.path.isdir("/usr/share/icons/Yaru")
@@ -388,7 +393,7 @@ def mime_of(target):
     if m and not target.startswith("/"):
         return "x-scheme-handler/" + m.group(1).lower()
     try:
-        out = subprocess.run(["xdg-mime", "query", "filetype", target],
+        out = subprocess.run(["xdg-mime", "query", "filetype", "--", target],
                              capture_output=True, text=True, timeout=10).stdout.strip()
         if "/" in out:
             return out.split(";")[0]
@@ -439,7 +444,11 @@ def run(app_id, targets=()):
     # %U all of them. Others (%i, %c, %k) are dropped.
     argv = []
     used = False
-    for a in shlex.split(e["Exec"]):
+    try:
+        tokens = shlex.split(e["Exec"])
+    except ValueError:
+        tokens = e["Exec"].split()
+    for a in tokens:
         if a in ("%f", "%u"):
             argv += list(targets[:1])
             used = True
@@ -451,6 +460,8 @@ def run(app_id, targets=()):
     if targets and not used:
         argv += list(targets)
     argv = [a.replace("%%", "%") for a in argv]
+    if not argv:
+        sys.exit("empty Exec command for: " + app_id)
     if e.get("Terminal", "").lower() == "true":
         argv = ["xfce4-terminal", "-x"] + argv
     path = e.get("Path")

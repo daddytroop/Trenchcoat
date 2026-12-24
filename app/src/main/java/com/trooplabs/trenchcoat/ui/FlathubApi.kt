@@ -7,17 +7,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.put
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 /** An app as Flathub's website lists it. */
 data class FlathubHit(
@@ -49,6 +43,7 @@ data class FlathubDetails(
  */
 object FlathubApi {
     private const val BASE = "https://flathub.org/api/v2"
+    private val VALID_ID = Regex("^[A-Za-z0-9_.-]+$")
 
     /** Flathub's main categories, with the names the store shows. */
     val categories = listOf(
@@ -74,10 +69,12 @@ object FlathubApi {
     }
 
     /** "popular", "trending", "recently-added" or "recently-updated", only apps for this phone. */
-    suspend fun collection(name: String, count: Int = 30): List<FlathubHit> =
-        hits(get("$BASE/collection/$name?page=1&per_page=${count * 2}"))
+    suspend fun collection(name: String, count: Int = 30): List<FlathubHit> {
+        val safeName = URLEncoder.encode(name, "UTF-8")
+        return hits(get("$BASE/collection/$safeName?page=1&per_page=${count * 2}"))
             .filter { it.runsOn(deviceArch) }
             .take(count)
+    }
 
     /** A category's apps for this phone, most installed first. */
     suspend fun category(category: String, page: Int = 1): List<FlathubHit> =
@@ -94,64 +91,83 @@ object FlathubApi {
         onlyThisPhone: Boolean = false,
         page: Int = 1,
     ): List<FlathubHit> {
-        val body = buildJsonObject {
-            put("query", query)
-            put("hitsPerPage", 40)
-            put("page", page)
-            put(
-                "filters",
-                buildJsonArray {
-                    if (category != null) add(filter("main_categories", category))
-                    if (onlyThisPhone) deviceArch?.let { add(filter("arches", it)) }
-                },
-            )
-        }
+        val filters = JSONArray()
+        if (category != null) filters.put(filter("main_categories", category))
+        if (onlyThisPhone) deviceArch?.let { filters.put(filter("arches", it)) }
+        val body = JSONObject()
+            .put("query", query)
+            .put("hitsPerPage", 40)
+            .put("page", page)
+            .put("filters", filters)
         return hits(post("$BASE/search", body.toString()))
     }
 
     suspend fun details(id: String): FlathubDetails {
-        val app = Json.parseToJsonElement(get("$BASE/appstream/$id")).jsonObject
-        val shots = (app["screenshots"] as? JsonArray).orEmpty().mapNotNull { shot ->
-            val sizes = (shot as? JsonObject)?.get("sizes") as? JsonArray ?: return@mapNotNull null
-            // The 752-pixel-wide one: big enough for a phone, a fraction of the original.
-            val picked = sizes.mapNotNull { it as? JsonObject }
-                .minByOrNull { kotlin.math.abs((it.str("width")?.toIntOrNull() ?: 0) - 752) }
-            picked?.str("src")
+        require(VALID_ID.matches(id)) { "Invalid Flathub app id" }
+        val encoded = URLEncoder.encode(id, "UTF-8")
+        val app = JSONObject(get("$BASE/appstream/$encoded"))
+        val shotsArray = app.optJSONArray("screenshots")
+        val shots = mutableListOf<String>()
+        if (shotsArray != null) {
+            for (i in 0 until shotsArray.length()) {
+                val shot = shotsArray.optJSONObject(i) ?: continue
+                val sizes = shot.optJSONArray("sizes") ?: continue
+                var pickedSrc: String? = null
+                var bestDiff = Int.MAX_VALUE
+                for (j in 0 until sizes.length()) {
+                    val sz = sizes.optJSONObject(j) ?: continue
+                    val w = sz.optString("width", "").toIntOrNull() ?: 0
+                    val diff = kotlin.math.abs(w - 752)
+                    if (diff < bestDiff) {
+                        bestDiff = diff
+                        pickedSrc = sz.optStringOrNull("src")
+                    }
+                }
+                if (pickedSrc != null) shots += pickedSrc
+            }
         }
-        val urls = app["urls"] as? JsonObject
+        val urls = app.optJSONObject("urls")
         return FlathubDetails(
-            description = plainText(app.str("description").orEmpty()),
+            description = plainText(app.optStringOrNull("description").orEmpty()),
             screenshots = shots.take(6),
-            homepage = urls?.str("homepage"),
-            license = app.str("project_license"),
+            homepage = urls?.optStringOrNull("homepage"),
+            license = app.optStringOrNull("project_license"),
         )
     }
 
-    private fun filter(type: String, value: String) = buildJsonObject {
-        put("filterType", type)
-        put("value", value)
-    }
+    private fun filter(type: String, value: String) = JSONObject()
+        .put("filterType", type)
+        .put("value", value)
 
     private fun hits(json: String): List<FlathubHit> {
-        val root = Json.parseToJsonElement(json).jsonObject
-        return (root["hits"] as? JsonArray).orEmpty().mapNotNull { element ->
-            val hit = element as? JsonObject ?: return@mapNotNull null
-            val id = hit.str("app_id") ?: return@mapNotNull null
-            FlathubHit(
+        val root = JSONObject(json)
+        val arr = root.optJSONArray("hits") ?: return emptyList()
+        val out = mutableListOf<FlathubHit>()
+        for (i in 0 until arr.length()) {
+            val hit = arr.optJSONObject(i) ?: continue
+            val id = hit.optStringOrNull("app_id")?.takeIf { VALID_ID.matches(it) } ?: continue
+            val archesArr = hit.optJSONArray("arches")
+            val arches = buildList {
+                if (archesArr != null) {
+                    for (j in 0 until archesArr.length()) {
+                        archesArr.optString(j).takeIf { it.isNotEmpty() }?.let { add(it) }
+                    }
+                }
+            }
+            out += FlathubHit(
                 id = id,
-                name = hit.str("name") ?: id,
-                summary = hit.str("summary").orEmpty(),
-                icon = hit.str("icon"),
-                developer = hit.str("developer_name").orEmpty(),
-                arches = (hit["arches"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content },
+                name = hit.optStringOrNull("name") ?: id,
+                summary = hit.optStringOrNull("summary").orEmpty(),
+                icon = hit.optStringOrNull("icon"),
+                developer = hit.optStringOrNull("developer_name").orEmpty(),
+                arches = arches,
             )
         }
+        return out
     }
 
-    private fun JsonObject.str(key: String): String? =
-        (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
-
-    private fun JsonArray?.orEmpty(): List<JsonElement> = this ?: emptyList()
+    private fun JSONObject.optStringOrNull(key: String): String? =
+        if (has(key) && !isNull(key)) opt(key)?.toString() else null
 
     /** Appstream descriptions are a little HTML: paragraphs and lists. */
     internal fun plainText(html: String): String = html

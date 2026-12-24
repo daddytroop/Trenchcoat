@@ -144,12 +144,12 @@ keeps hitting:
 Every change that should reach a phone gets its own tag, so the builds are
 easy to tell apart and there is always a "latest" download:
 
-``bash
+```bash
 tools/release.sh v0.1.2            # builds, publishes and tags
 tools/release.sh v0.1.2 notes.md   # with your own release notes
-``
+```
 
-The script bumps ersionCode/ersionName, builds the release APKs,
+The script bumps `versionCode`/`versionName`, builds the release APKs,
 publishes them as a GitHub release and pushes the tag.
 
 ### Continuous integration

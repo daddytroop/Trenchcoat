@@ -53,6 +53,11 @@ class LinuxPaths(context: Context) {
 
     fun ensureDirs() {
         listOf(root, binDir, homeDir, cacheDir, sharedTmpDir, shmDir, sdcardDir).forEach { it.mkdirs() }
+        // Keep sharedTmpDir app-private (0700) because VNC/audio/mic Unix sockets live inside it.
+        try {
+            android.system.Os.chmod(sharedTmpDir.absolutePath, 0x1C0)
+        } catch (_: Exception) {
+        }
     }
 
     init {
@@ -95,6 +100,7 @@ class LinuxPaths(context: Context) {
      * adb shell run-as app.trooplabs.trenchcoat cat files/crash.log
      * ```
      */
+    @Synchronized
     fun appendLog(message: String) {
         try {
             val stamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
@@ -150,9 +156,12 @@ class LinuxPaths(context: Context) {
 
     /** Remove the whole Linux install so it can be re-provisioned. */
     fun wipe() {
+        extractedMarker.delete()
         deleteTree(root)
         deleteTree(homeDir)
         deleteTree(cacheDir)
+        deleteTree(sharedTmpDir)
+        deleteTree(shmDir)
     }
 
     companion object {

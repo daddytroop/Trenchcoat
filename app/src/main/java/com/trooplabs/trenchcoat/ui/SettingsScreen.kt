@@ -668,6 +668,17 @@ private fun ChoiceRow(icon: ImageVector, selected: Boolean, onClick: () -> Unit,
 @Composable
 private fun AppUpdateCard() {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var canInstall by remember { mutableStateOf(com.trooplabs.trenchcoat.linux.AppUpdate.canInstall(context)) }
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                canInstall = com.trooplabs.trenchcoat.linux.AppUpdate.canInstall(context)
+            }
+        }
+        lifecycle.addObserver(obs)
+        onDispose { lifecycle.removeObserver(obs) }
+    }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val state = com.trooplabs.trenchcoat.linux.AppUpdate.state
     val release = when (state) {
@@ -735,7 +746,7 @@ private fun AppUpdateCard() {
             else -> {
                 Text(
                     "$mb MB download. Linux, your apps and files stay as they are; Linux restarts once it is installed." +
-                        if (com.trooplabs.trenchcoat.linux.AppUpdate.canInstall(context)) "" else " Android asks once to allow updates from Trenchcoat: turn it on, then come back and tap Update again.",
+                        if (canInstall) "" else " Android asks once to allow updates from Trenchcoat: turn it on, then come back and tap Update again.",
                     color = Ui.inkSoft,
                     fontSize = 12.5.sp,
                     lineHeight = 17.sp,

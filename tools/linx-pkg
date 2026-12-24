@@ -145,11 +145,12 @@ note_about() {
   esac
 }
 flathub_ready() { "$FLATPAK" remotes 2>/dev/null | grep -q '^flathub'; }
-on_flathub() { ! "$FLATPAK" remote-info flathub "$1" 2>&1 >/dev/null | grep -qiE "nothing matches|can.t find ref"; }
+on_flathub() { "$FLATPAK" remote-info flathub -- "$1" >/dev/null 2>&1; }
 
 # The processors Flathub builds an app for ("x86_64 aarch64"), or nothing
 # if it has no such app (or cannot be asked).
 flathub_arches() {
+  [[ "$1" =~ ^[A-Za-z0-9_.-]+$ ]] || return 0
   curl -fsS -m 15 "https://flathub.org/api/v2/summary/$1" 2>/dev/null |
     python3 -c 'import json,sys; print(" ".join(json.load(sys.stdin).get("arches") or []))' 2>/dev/null
 }
@@ -168,7 +169,7 @@ find_flathub() {
 # near_ubuntu WORD: Ubuntu's packages with WORD in the name, programs
 # first (not libraries or their development files).
 near_ubuntu() {
-  apt-cache search --names-only "$1" 2>/dev/null |
+  apt-cache search --names-only -- "$1" 2>/dev/null |
     awk -v w="${1,,}" 'index($1, w) && $1 !~ /^lib|-dev$|-doc$|-dbg$|-data$|-common$/' | head -n 4
 }
 
@@ -322,7 +323,7 @@ remove_names() {
   apt-get remove -y "${debs[@]}"
 }
 search_names() {
-  apt-cache search "$@" 2>/dev/null | head -n 30
+  apt-cache search -- "$@" 2>/dev/null | head -n 30
   flathub_ready && find_flathub "$*" | sed 's/\t/ - /; s/^/flathub: /'
 }
 upgrade_all() {

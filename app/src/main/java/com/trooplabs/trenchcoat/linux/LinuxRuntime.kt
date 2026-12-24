@@ -30,10 +30,11 @@ class LinuxRuntime(private val paths: LinuxPaths) {
      * NOTE: proot does not accept a bare "--" as an end-of-options marker;
      * the Termux build rejects it with "unknown option '--'".
      */
-    internal fun baseArgs(): List<String> =
+    internal fun baseArgs(workingDir: String = "/root"): List<String> =
         baseArgsFor(
             paths.root.absolutePath, paths.sdcardDir.absolutePath,
             paths.sharedTmpDir.absolutePath, paths.shmDir.absolutePath,
+            workingDir = workingDir,
         ) + fakeProcBinds
 
     /**
@@ -193,10 +194,11 @@ class LinuxRuntime(private val paths: LinuxPaths) {
         script.writeText(
             buildString {
                 append("#!/system/bin/sh\n")
+                // Remove this wrapper once sh has opened it so run-*.sh files do not accumulate.
+                append("rm -f ").append(shQuote(script.absolutePath)).append('\n')
                 append(exported).append('\n')
-                append("cd ").append(shQuote(workingDir)).append(" 2>/dev/null || cd /\n")
-                append("exec ").append(paths.proot.absolutePath).append(' ')
-                append(baseArgs().joinToString(" ") { shQuote(it) }).append(' ')
+                append("exec ").append(shQuote(paths.proot.absolutePath)).append(' ')
+                append(baseArgs(workingDir).joinToString(" ") { shQuote(it) }).append(' ')
                 append(exec).append('\n')
             }
         )
@@ -204,14 +206,14 @@ class LinuxRuntime(private val paths: LinuxPaths) {
         // Do not touch the execute bit: the java.io.File permission helpers
         // can clobber the owner's read bit on Android.
         try {
-            android.system.Os.chmod(script.absolutePath, 0x1A4)
+            android.system.Os.chmod(script.absolutePath, 0x180)
         } catch (_: Exception) {
-            script.setReadable(true, false)
+            script.setReadable(true, true)
         }
         return script
     }
 
-    private fun shQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
+    internal fun shQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
 
     /**
      * Run a command in the guest and return its exit code plus captured output.
@@ -240,7 +242,7 @@ class LinuxRuntime(private val paths: LinuxPaths) {
             pb.redirectErrorStream(true)
 
             val proc = pb.start()
-            val out = StringBuilder()
+            val out = StringBuffer()
             val reader = proc.inputStream.bufferedReader()
             val t = Thread {
                 try {
@@ -253,8 +255,10 @@ class LinuxRuntime(private val paths: LinuxPaths) {
 
             if (!proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
                 proc.destroyForcibly()
+                t.join(2000)
                 return Result(-1, out.toString(), "timed out after ${timeoutSeconds}s")
             }
+            t.join(5000)
             Result(proc.exitValue(), out.toString(), null)
         } catch (e: Exception) {
             Log.e(TAG, "run failed", e)
@@ -386,7 +390,13 @@ class LinuxRuntime(private val paths: LinuxPaths) {
          * bare "--" for instance). A mismatch is invisible on the host and
          * fatal on the phone.
          */
-        internal fun baseArgsFor(root: String, sdcard: String, sharedTmp: String, shm: String): List<String> = listOf(
+        internal fun baseArgsFor(
+            root: String,
+            sdcard: String,
+            sharedTmp: String,
+            shm: String,
+            workingDir: String = "/root",
+        ): List<String> = listOf(
             "-r", root,
             "-0",
             // Android forbids hard links in app storage. The X server takes
@@ -411,7 +421,7 @@ class LinuxRuntime(private val paths: LinuxPaths) {
             // started by the display process is visible to apps launched
             // in other proot processes.
             "-b", "$sharedTmp:/tmp",
-            "-w", "/root",
+            "-w", workingDir.ifBlank { "/root" },
         )
 
         /** Expand a stream with a progress callback (bytes copied). */

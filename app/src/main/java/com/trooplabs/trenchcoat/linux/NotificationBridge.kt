@@ -95,6 +95,9 @@ object NotificationBridge {
         }
     }
 
+    /** Verify the connecting process has the same Linux UID as this app. */
+    internal fun peerAllowed(peerUid: Int, myUid: Int): Boolean = peerUid == myUid
+
     @Synchronized
     fun start(context: Context, paths: LinuxPaths) {
         val app = context.applicationContext
@@ -102,6 +105,7 @@ object NotificationBridge {
             try {
                 File(paths.root, "etc/linx").mkdirs()
                 File(paths.root, "etc/linx/notify-socket").writeText(socketName(app.packageName) + "\n")
+                File(paths.root, "etc/linx/host-uid").writeText(android.os.Process.myUid().toString() + "\n")
             } catch (e: Exception) {
                 Log.w(TAG, "cannot write the socket name", e)
             }
@@ -114,52 +118,80 @@ object NotificationBridge {
             return
         }
         started = true
+        val myUid = android.os.Process.myUid()
+        val workers = java.util.concurrent.Executors.newCachedThreadPool { r ->
+            Thread(r, "notification-worker").apply { isDaemon = true }
+        }
         Thread({
             while (true) {
-                try {
-                    val accepted = server.accept()
-                    val reader = accepted.inputStream.bufferedReader()
-                    val first = reader.readLine()
-                    if (first != null && JSONObject(first).has("launcher")) {
-                        // The desktop's launcher (linx-windows.py): the
-                        // connection stays, for launch() to write to.
-                        synchronized(launcherLock) {
-                            try {
-                                launcher?.close()
-                            } catch (_: Exception) {
-                            }
-                            launcher = accepted
-                            launcherReader = reader
-                        }
-                        continue
-                    }
-                    accepted.use { _ ->
-                        val line = first ?: return@use
-                        val message = JSONObject(line)
-                        when {
-                            message.has("open") -> openOnPhone(app, message.getString("open"))
-                            message.has("app") -> startAndroidApp(app, message.getString("app"))
-                            message.has("settings") -> openSettings(app, message.getString("settings"))
-                            // The desktop's own: the app shows them over the desktop.
-                            message.has("quick") -> com.trooplabs.trenchcoat.display.PhoneRequests.post("quick")
-                            message.has("screenshot") -> com.trooplabs.trenchcoat.display.PhoneRequests.post("screenshot")
-                            message.has("lock") -> com.trooplabs.trenchcoat.display.PhoneRequests.post("lock")
-                            // Linux's Settings → Display: the app's settings
-                            // ("mobuntu", the app's old name, from a snapshot of it).
-                            message.has("trenchcoat") || message.has("mobuntu") -> com.trooplabs.trenchcoat.display.PhoneRequests.post("trenchcoat-settings")
-                            // Steam on an ARM phone: DroidDeck, or where to get it.
-                            message.has("steam") -> com.trooplabs.trenchcoat.ui.DroidDeck.open(app)
-                            message.has("print") -> com.trooplabs.trenchcoat.display.PhoneRequests.post("print:" + message.getString("print"))
-                            else -> post(app, message)
-                        }
-                    }
+                val accepted = try {
+                    server.accept()
                 } catch (e: Exception) {
-                    Log.w(TAG, "notification failed", e)
+                    Log.w(TAG, "accept failed", e)
+                    continue
                 }
+                val peerUid = try {
+                    accepted.peerCredentials.uid
+                } catch (e: Exception) {
+                    Log.w(TAG, "could not read peer credentials", e)
+                    try { accepted.close() } catch (_: Exception) {}
+                    continue
+                }
+                if (!peerAllowed(peerUid, myUid)) {
+                    Log.w(TAG, "rejected notification bridge connection from uid $peerUid")
+                    try { accepted.close() } catch (_: Exception) {}
+                    continue
+                }
+                workers.execute { handleConnection(app, accepted) }
             }
         }, "notification-bridge").apply {
             isDaemon = true
             start()
+        }
+    }
+
+    private fun handleConnection(app: Context, accepted: android.net.LocalSocket) {
+        try {
+            accepted.soTimeout = 3000
+            val reader = accepted.inputStream.bufferedReader()
+            val first = reader.readLine()
+            if (first != null && JSONObject(first).has("launcher")) {
+                // The desktop's launcher (linx-windows.py): the
+                // connection stays, for launch() to write to.
+                accepted.soTimeout = 0
+                synchronized(launcherLock) {
+                    try {
+                        launcher?.close()
+                    } catch (_: Exception) {
+                    }
+                    launcher = accepted
+                    launcherReader = reader
+                }
+                return
+            }
+            accepted.use { _ ->
+                val line = first ?: return@use
+                val message = JSONObject(line)
+                when {
+                    message.has("open") -> openOnPhone(app, message.getString("open"))
+                    message.has("app") -> startAndroidApp(app, message.getString("app"))
+                    message.has("settings") -> openSettings(app, message.getString("settings"))
+                    // The desktop's own: the app shows them over the desktop.
+                    message.has("quick") -> com.trooplabs.trenchcoat.display.PhoneRequests.post("quick")
+                    message.has("screenshot") -> com.trooplabs.trenchcoat.display.PhoneRequests.post("screenshot")
+                    message.has("lock") -> com.trooplabs.trenchcoat.display.PhoneRequests.post("lock")
+                    // Linux's Settings → Display: the app's settings
+                    // ("mobuntu", the app's old name, from a snapshot of it).
+                    message.has("trenchcoat") || message.has("mobuntu") -> com.trooplabs.trenchcoat.display.PhoneRequests.post("trenchcoat-settings")
+                    // Steam on an ARM phone: DroidDeck, or where to get it.
+                    message.has("steam") -> com.trooplabs.trenchcoat.ui.DroidDeck.open(app)
+                    message.has("print") -> com.trooplabs.trenchcoat.display.PhoneRequests.post("print:" + message.getString("print"))
+                    else -> post(app, message)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "notification failed", e)
+            try { accepted.close() } catch (_: Exception) {}
         }
     }
 
@@ -230,6 +262,7 @@ object NotificationBridge {
         }
     }
 
+    @android.annotation.SuppressLint("MissingPermission")
     private fun post(context: Context, note: JSONObject) {
         if (foreground) return
         val app = note.optString("app").ifBlank { "Linux" }

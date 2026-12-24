@@ -22,6 +22,7 @@ set -u
 
 DISPLAY_NUM="${LINX_DISPLAY:-98}"
 RFB_PORT="${LINX_RFB_PORT:-5921}"
+RFB_UNIX="${LINX_RFB_UNIX:-}"
 GEOMETRY="${LINX_GEOMETRY:-1024x600}"
 DEPTH="${LINX_DEPTH:-24}"
 MODE="${LINX_DISPLAY_MODE:-xvnc}"
@@ -38,9 +39,29 @@ port_open() {
   return 1
 }
 
-# If the RFB port is already open the display is up and there is nothing to
-# do.
-if port_open "$RFB_PORT"; then
+unix_open() {
+  [ -S "$1" ] || return 1
+  python3 - "$1" <<'PY' 2>/dev/null
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(1)
+try:
+    s.connect(sys.argv[1])
+finally:
+    s.close()
+PY
+}
+
+rfb_open() {
+  if [ -n "$RFB_UNIX" ]; then
+    unix_open "$RFB_UNIX" && return 0
+  fi
+  port_open "$RFB_PORT"
+}
+
+# If the RFB socket/port is already open the display is up and there is nothing
+# to do.
+if rfb_open; then
   echo "DISPLAY_ALREADY_RUNNING"
   exit 0
 fi
@@ -88,12 +109,18 @@ start_xtigervnc() {
   local bin
   bin="$(command -v Xvnc || command -v Xtigervnc || echo /usr/bin/Xtigervnc)"
   [ -x "$bin" ] || return 1
+  local rfb_args
+  if [ -n "$RFB_UNIX" ]; then
+    rm -f "$RFB_UNIX"
+    rfb_args=(-rfbunixpath "$RFB_UNIX" -rfbunixmode 0600 -rfbport -1)
+  else
+    rfb_args=(-localhost -rfbport "$RFB_PORT")
+  fi
   "$bin" ":$DISPLAY_NUM" \
     -geometry "$GEOMETRY" \
     -depth "$DEPTH" \
-    -localhost \
     -SecurityTypes None \
-    -rfbport "$RFB_PORT" \
+    "${rfb_args[@]}" \
     -AlwaysShared \
     -nolisten tcp \
     -ac \
@@ -108,6 +135,14 @@ start_xtigervnc() {
 wait_for_port() {
   for _ in $(seq 1 "$2"); do
     port_open "$1" && return 0
+    sleep 1
+  done
+  return 1
+}
+
+wait_for_rfb() {
+  for _ in $(seq 1 "$1"); do
+    rfb_open && return 0
     sleep 1
   done
   return 1
@@ -177,14 +212,15 @@ case "$MODE" in
     start_x11vnc_with_fallback || { echo "DISPLAY_START_FAILED"; exit 1; }
     ;;
   *)
-    # Xvnc, unless it is missing or does not open the port; then the
+    # Xvnc, unless it is missing or does not open the socket/port; then the
     # fixed-size stack.
-    if start_xtigervnc && wait_for_port "$RFB_PORT" 20; then
+    if start_xtigervnc && wait_for_rfb 20; then
       echo "the display is Xvnc" >>/tmp/linx-display.log
     else
       echo "Xvnc did not start; using Xvfb and x11vnc" >>/tmp/linx-display.log
       pkill -f Xtigervnc 2>/dev/null || true
       pkill -x Xvnc 2>/dev/null || true
+      [ -n "$RFB_UNIX" ] && rm -f "$RFB_UNIX"
       sleep 1
       rm -f "/tmp/.X${DISPLAY_NUM}-lock" "/tmp/.X11-unix/X${DISPLAY_NUM}"
       start_x11vnc_with_fallback || { echo "DISPLAY_START_FAILED"; exit 1; }
@@ -192,9 +228,9 @@ case "$MODE" in
     ;;
 esac
 
-# Wait for the RFB port so the caller knows the display is ready.
+# Wait for the RFB socket/port so the caller knows the display is ready.
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-  if port_open "$RFB_PORT"; then
+  if rfb_open; then
     # Start the desktop inside the container. The components run as children
     # of the persistent proot process so they stay alive as long as the
     # display is wanted.

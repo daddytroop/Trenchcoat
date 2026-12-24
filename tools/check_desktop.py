@@ -89,16 +89,25 @@ def main():
                     buckets[key] = buckets.get(key, 0) + 1
             break
         elif message == 1:
-            recv_exact(sock, 6)
+            # SetColourMapEntries: padding (1), first-colour (2), num-colours (2), RGB triples (6 * n).
+            recv_exact(sock, 1)
+            _, num_colours = struct.unpack(">HH", recv_exact(sock, 4))
+            recv_exact(sock, num_colours * 6)
         elif message == 2:
             pass
         elif message == 3:
-            recv_exact(sock, struct.unpack(">I", recv_exact(sock, 4))[0])
+            # ServerCutText: padding (3), length (4), text.
+            recv_exact(sock, 3)
+            length = struct.unpack(">i", recv_exact(sock, 4))[0]
+            recv_exact(sock, abs(length))
         else:
             print("unexpected server message %d" % message)
             return 1
 
     total = sum(buckets.values())
+    if total == 0:
+        print("FAIL: framebuffer update contained zero pixels")
+        return 1
     print("%d distinct colours in %d pixels" % (len(buckets), total))
     for (r, g, b), count in sorted(buckets.items(), key=lambda kv: -kv[1])[:5]:
         print("   rgb(%3d,%3d,%3d) %6.2f%%" % (r * 32, g * 32, b * 32, 100.0 * count / total))
